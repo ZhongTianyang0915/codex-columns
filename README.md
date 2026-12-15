@@ -20,6 +20,8 @@ The V3 layout was developed against the Windows Store app 26.1212.2500.0. Other 
 The launcher compiles locally in %LOCALAPPDATA%\CodexColumnsPublic. Chat titles, window IDs, layout and error logs stay there. The utility does not read credentials, submit prompts or upload these files. To remove it, close Columns and delete that folder and the extracted ZIP contents. For an offline build and layout check, run **powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Start.ps1 -Check** from the extracted folder. This does not open chats.
 
 ## 简体中文
+<img width="1898" height="1025" alt="preview" src="https://github.com/user-attachments/assets/c6e74f38-7d9c-4a95-a4cb-78957fb10764" />
+
 
 在同一个工作区中并排查看最多三个 Codex 对话。每栏可独立切换对话，拖动分隔线即可调整宽度。程序会记住上次显示的栏数。
 
