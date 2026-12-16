@@ -4,7 +4,211 @@ using System.IO;
 using System.Diagnostics;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows.Automation;
+using Action=System.Action;
+using Control=System.Windows.Forms.Control;
+
+// All UI Automation work runs off the WinForms thread. Never open the sidebar
+// just to poll it. The web document has the title even when the sidebar is hidden.
+sealed class ChatReader {
+ static readonly Condition DocumentFilter=new AndCondition(
+   new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Document),
+   new PropertyCondition(AutomationElement.AutomationIdProperty,"RootWebArea"));
+ static readonly Condition SidebarFilter=new OrCondition(
+   new PropertyCondition(AutomationElement.NameProperty,"Show sidebar"),
+   new PropertyCondition(AutomationElement.NameProperty,"Hide sidebar"));
+ static readonly Condition HistoryFilter=new PropertyCondition(AutomationElement.NameProperty,"Chat history");
+ static readonly Condition ToolbarFilter=new AndCondition(
+   new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ToolBar),
+   new PropertyCondition(AutomationElement.NameProperty,"Chat toolbar"));
+ static readonly Condition RowFilter=new AndCondition(
+   new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Group),
+   new PropertyCondition(AutomationElement.IsInvokePatternAvailableProperty,true));
+ AutomationElement document,toggle;
+ long nextRead;
+ string previous,verifiedTitle;
+ public string Title;
+ public string[] History;
+ public bool IsChat {get{return IsTitle(Title)&&Title==verifiedTitle;}}
+ public static bool IsTitle(string s){
+   return !String.IsNullOrWhiteSpace(s)&&s.IndexOfAny(new[]{'\r','\n'})<0&&s!="ChatGPT"&&s!="Codex"&&s!="New chat"
+     &&s!="Drop chats, pages, or projects here"&&!s.EndsWith("No chats")
+     &&!System.Text.RegularExpressions.Regex.IsMatch(s,@"^(.+?)\1\d+[smhdwy](?:Next run:.*)?$");
+ }
+ static string RowTitle(string s){
+   return System.Text.RegularExpressions.Regex.Replace(s??"","^Unread","");
+ }
+ static AutomationElement Document(IntPtr h){
+   return AutomationElement.FromHandle(h).FindFirst(TreeScope.Descendants,DocumentFilter);
+ }
+ public static bool OpenWindow(IntPtr source,Func<bool> stillNeeded){
+   ExpandCollapsePattern menu=null;
+   try{
+     var root=AutomationElement.FromHandle(source);
+     var file=root.FindFirst(TreeScope.Descendants,new AndCondition(
+       new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.MenuItem),
+       new PropertyCondition(AutomationElement.NameProperty,"File")));
+     if(file==null||!stillNeeded())return false;
+     menu=(ExpandCollapsePattern)file.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+     menu.Expand();
+     for(int i=0;i<24&&stillNeeded();i++){
+       System.Threading.Thread.Sleep(125);
+       var item=root.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.NameProperty,"New Window"));
+       object action;
+       if(item==null||!item.TryGetCurrentPattern(InvokePattern.Pattern,out action))continue;
+       if(!stillNeeded())break;
+       ((InvokePattern)action).Invoke();
+       menu=null;
+       return true;
+     }
+   }catch(Exception){}
+   finally{if(menu!=null)try{menu.Collapse();}catch(Exception){}}
+   return false;
+ }
+ static AutomationElement Toggle(AutomationElement d,string name){
+   return d.FindFirst(TreeScope.Descendants,new AndCondition(
+     new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),
+     new PropertyCondition(AutomationElement.NameProperty,name)));
+ }
+ static ScrollPattern SidebarScroll(AutomationElement history){
+   var start=history.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.NameProperty,"Pinned"));
+   if(start==null)start=history.FindFirst(TreeScope.Descendants,RowFilter);
+   for(var node=start;node!=null&&!Automation.Compare(node,history);node=TreeWalker.RawViewWalker.GetParent(node)){
+     object scroll;
+     if(node.TryGetCurrentPattern(ScrollPattern.Pattern,out scroll)&&((ScrollPattern)scroll).Current.VerticallyScrollable)
+       return (ScrollPattern)scroll;
+   }
+   return null;
+ }
+ public static string Switch(IntPtr h,string wanted,Func<bool> valid){
+   bool opened=false;
+   ScrollPattern scroller=null;
+   double previousScroll=-1,nextScroll=0;
+   long scanAt=300;
+   bool confirmed=false;
+   try{
+     if(!valid()||!IsTitle(wanted))return "Window changed";
+     var doc=Document(h);
+     if(doc==null)return "Chat view unavailable";
+     if(doc.Current.Name==wanted)return null;
+     var show=Toggle(doc,"Show sidebar");
+     if(show!=null&&valid()){
+       ((ExpandCollapsePattern)show.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
+       opened=true;
+     }
+     var clock=Stopwatch.StartNew();
+     bool invoked=false;
+     while(valid()&&clock.ElapsedMilliseconds<5000){
+       System.Threading.Thread.Sleep(125);
+       try{
+         doc=Document(h);
+         if(doc==null)continue;
+         if(doc.Current.Name==wanted){confirmed=true;return null;}
+         // A sidebar can be partially populated. Look up the requested chat
+         // again after rendering instead of trusting the first row or index.
+         var history=doc.FindFirst(TreeScope.Descendants,HistoryFilter);
+         if(history==null)continue;
+         var filter=new AndCondition(RowFilter,new OrCondition(
+           new PropertyCondition(AutomationElement.NameProperty,wanted),
+           new PropertyCondition(AutomationElement.NameProperty,"Unread"+wanted)));
+         var hits=history.FindAll(TreeScope.Descendants,filter);
+         if(hits.Count==0){
+           // Chromium may expose only an empty spacer for offscreen groups.
+           // Page the sidebar inside THIS document, never the conversation.
+           if(clock.ElapsedMilliseconds>=scanAt&&nextScroll<=100&&valid()){
+             scroller=SidebarScroll(history);
+             scanAt=clock.ElapsedMilliseconds+320;
+             if(scroller!=null){
+               if(previousScroll<0)previousScroll=scroller.Current.VerticalScrollPercent;
+               scroller.SetScrollPercent(ScrollPattern.NoScroll,nextScroll);
+               double step=Math.Max(5,Math.Min(80,scroller.Current.VerticalViewSize*0.8));
+               nextScroll=nextScroll>=100?101:Math.Min(100,nextScroll+step);
+             }
+           }
+           continue;
+         }
+         if(hits.Count>1)return "Duplicate chat title - use sidebar";
+         var row=hits[0];
+         object pattern;
+         if(!row.TryGetCurrentPattern(InvokePattern.Pattern,out pattern))continue;
+         if(!valid()||RowTitle(row.Current.Name)!=wanted)continue;
+         ((InvokePattern)pattern).Invoke();
+         invoked=true;break;
+       }catch(ElementNotAvailableException){}
+     }
+     if(!invoked)return "Chat unavailable - expand its sidebar section";
+     clock.Restart();
+     while(valid()&&clock.ElapsedMilliseconds<4500){
+       System.Threading.Thread.Sleep(130);
+       try{
+         doc=Document(h);
+         if(doc==null||doc.Current.Name!=wanted)continue;
+         System.Threading.Thread.Sleep(180);
+         if(doc.Current.Name==wanted){confirmed=true;return null;}
+       }catch(ElementNotAvailableException){}
+     }
+     return "Chat switch not confirmed";
+   }catch(Exception ex){return "Switch failed ("+ex.GetType().Name+")";}
+   finally{
+     if(!confirmed&&scroller!=null&&previousScroll>=0&&valid())try{
+       scroller.SetScrollPercent(ScrollPattern.NoScroll,previousScroll);
+     }catch(Exception){}
+     if(opened&&valid())try{
+       var hide=Toggle(Document(h),"Hide sidebar");
+       if(hide!=null)((ExpandCollapsePattern)hide.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
+     }catch(Exception){}
+   }
+ }
+ public void Read(IntPtr window){
+   Title=null;History=null;
+   try{
+     if(document==null)document=AutomationElement.FromHandle(window).FindFirst(TreeScope.Descendants,DocumentFilter);
+     if(document==null)return;
+     Title=document.Current.Name;
+     if(Title!=verifiedTitle&&IsTitle(Title))
+       verifiedTitle=document.FindFirst(TreeScope.Descendants,ToolbarFilter)!=null?Title:null;
+     if(toggle==null)toggle=document.FindFirst(TreeScope.Descendants,SidebarFilter);
+     if(toggle==null||toggle.Current.Name!="Hide sidebar"){nextRead=0;return;}
+     long now=Stopwatch.GetTimestamp();
+     if(now<nextRead&&previous==Title)return;
+     var history=document.FindFirst(TreeScope.Descendants,HistoryFilter);
+     if(history==null)return;
+     var cache=new CacheRequest{TreeScope=TreeScope.Element,AutomationElementMode=AutomationElementMode.None};
+     cache.Add(AutomationElement.NameProperty);
+     using(cache.Activate()){
+       History=history.FindAll(TreeScope.Descendants,RowFilter).Cast<AutomationElement>()
+        .Select(e=>RowTitle(e.Cached.Name))
+        .Where(s=>IsTitle(s)&&!s.EndsWith("No chats")&&s.IndexOfAny(new[]{'/','\\'})<0).Distinct().ToArray();
+     }
+     nextRead=now+Stopwatch.Frequency*4;previous=Title;
+   }catch(Exception){document=null;toggle=null;nextRead=0;verifiedTitle=null;}
+ }
+}
+sealed class PaneMenu:ComboBox {
+ public bool Busy;
+ public PaneMenu(){IntegralHeight=false;}
+ protected override void OnDropDown(EventArgs e){
+   var area=Screen.FromControl(this).WorkingArea;
+   var field=RectangleToScreen(ClientRectangle);
+   int space=Math.Max(area.Bottom-field.Bottom,field.Top-area.Top);
+   int rows=Math.Max(1,Math.Min(Items.Count,(space-2)/ItemHeight));
+   DropDownHeight=rows*ItemHeight+2;
+   base.OnDropDown(e);
+ }
+ protected override void OnMouseWheel(MouseEventArgs e){
+   if(DroppedDown)base.OnMouseWheel(e);
+   else if(e is HandledMouseEventArgs)((HandledMouseEventArgs)e).Handled=true;
+ }
+ protected override void WndProc(ref Message m){
+   if(Busy&&(m.Msg==0x201||m.Msg==0x203||m.Msg==0x100||m.Msg==0x102))return;
+   base.WndProc(ref m);
+ }
+}
 class Columns:Form {
+ [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr h);
  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr dpi);
  [DllImport("user32.dll")] static extern IntPtr SetParent(IntPtr h,IntPtr p);
  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,int cmd);
@@ -15,26 +219,158 @@ class Columns:Form {
  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rectangle rect);
  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int command);
- static bool Valid(IntPtr h){int pid;return GetWindowThreadProcessId(h,out pid)!=0 && Process.GetProcessById(pid).ProcessName=="ChatGPT";}
+ static bool Valid(IntPtr h){
+   int pid;
+   if(h==IntPtr.Zero||GetWindowThreadProcessId(h,out pid)==0)return false;
+   try{using(var process=Process.GetProcessById(pid))return process.ProcessName=="ChatGPT";}
+   catch(ArgumentException){return false;}catch(InvalidOperationException){return false;}
+ }
  [DllImport("user32.dll")] static extern IntPtr SetWindowLongPtr(IntPtr h,int n,IntPtr v);
  [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h,int m,IntPtr w,IntPtr l);
+ static Icon mainIcon=new Icon("MatrixColumns.ico",32,32);
+ static Icon smallIcon=new Icon("MatrixColumns.ico",16,16);
+ static void Brand(IntPtr h){SendMessage(h,128,IntPtr.Zero,smallIcon.Handle);SendMessage(h,128,new IntPtr(1),mainIcon.Handle);}
  bool closing;
  Action restore=delegate{};
  SplitContainer Split(Control p){
  var s=new SplitContainer{Dock=DockStyle.Fill,SplitterWidth=7,BackColor=Color.FromArgb(36,88,52)};
  p.Controls.Add(s);return s;
  }
+ [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindowEx(IntPtr p,IntPtr after,string cls,string title);
+ IntPtr[] views=new IntPtr[3];
+ readonly PaneMenu[] menus=new PaneMenu[3];
+ readonly string[] current=new string[3];
+ string[] names=File.Exists("names.txt")?File.ReadAllLines("names.txt").Where(ChatReader.IsTitle).Distinct().ToArray():new string[0];
+ int generation;
+ void RefreshMenus(){
+   var options=names.Concat(current.Where(ChatReader.IsTitle)).Distinct().ToArray();
+   for(int i=0;i<menus.Length;i++){
+     var box=menus[i];
+     if(box==null||!box.Enabled||box.DroppedDown||box.Busy)continue;
+     if(!box.Items.Cast<string>().SequenceEqual(options)){
+       box.BeginUpdate();
+       try{box.Items.Clear();box.Items.AddRange(options);}
+       finally{box.EndUpdate();}
+     }
+     int selected=Array.IndexOf(options,current[i]);
+     if(box.SelectedIndex!=selected)box.SelectedIndex=selected;
+   }
+ }
+ void MergeHistory(string[] history){
+   if(history==null||history.Length==0)return;
+   // Preserve chats in sections that are currently collapsed.
+   var merged=history.Concat(names).Distinct().ToArray();
+   if(merged.Length==names.Length)return;
+   names=merged;
+   try{File.WriteAllLines("names.txt",names,System.Text.Encoding.UTF8);}
+   catch(IOException){}catch(UnauthorizedAccessException){}
+ }
+ // A single request at a time prevents two empty panes claiming the same new window.
+ volatile int opening=-1;
+ volatile int sequence;
+ volatile bool invoked;
+ HashSet<IntPtr> priorWindows;
+ readonly Stopwatch openClock=new Stopwatch();
+ IEnumerable<IntPtr> AppWindows(int pid){
+   IntPtr cand=IntPtr.Zero;
+   while((cand=FindWindowEx(IntPtr.Zero,cand,"Chrome_WidgetWin_1","ChatGPT"))!=IntPtr.Zero){
+     int current;GetWindowThreadProcessId(cand,out current);
+     if(current==pid)yield return cand;
+   }
+ }
+ IntPtr FindReplacement(int pid,Rectangle last,int index){
+   IntPtr best=IntPtr.Zero,fresh=IntPtr.Zero;long min=long.MaxValue;
+   int created=0;
+   foreach(var cand in AppWindows(pid)){
+     if(GetParent(cand)!=IntPtr.Zero||!IsWindowVisible(cand)||Array.IndexOf(views,cand)>=0)continue;
+     Rectangle rect;if(!GetWindowRect(cand,out rect))continue;
+     if(opening>=0&&!priorWindows.Contains(cand)){
+       if(opening!=index)continue;
+       fresh=cand;created++;
+     }
+     long diff=Math.Abs(rect.X-last.X)+Math.Abs(rect.Y-last.Y)+Math.Abs(rect.Width-last.Width)+Math.Abs(rect.Height-last.Height);
+     if(diff<min && diff<320){min=diff;best=cand;}
+   }
+   if(best==IntPtr.Zero&&invoked&&created==1)return fresh;
+   return best;
+ }
  void Attach(Control p,IntPtr h,int index){
  if(!Valid(h)||GetParent(h)!=IntPtr.Zero)throw new Exception("Window unavailable");
  var panel=new Panel{Dock=DockStyle.Fill,BackColor=Color.Black};
- var box=new ComboBox{Dock=DockStyle.Top,Font=new Font("Segoe UI",11),DropDownStyle=ComboBoxStyle.DropDownList,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(11,27,17),ForeColor=Color.LightGreen};
- box.Items.AddRange(File.ReadAllLines("names.txt"));box.SelectedIndex=-1;
+ var box=new PaneMenu{Dock=DockStyle.Top,Font=new Font("Segoe UI",11),DropDownStyle=ComboBoxStyle.DropDownList,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(11,27,17),ForeColor=Color.LightGreen,AccessibleName="Chat "+(index+1)};
+ menus[index]=box;RefreshMenus();
+ var reader=new ChatReader();
+ bool reading=false;
+ int ticks=0,version=0,pid;
+ GetWindowThreadProcessId(h,out pid);
+ Action poll=delegate{
+   if(reading||closing||!box.Enabled||box.Busy||box.DroppedDown||!panel.Visible||WindowState==FormWindowState.Minimized)return;
+   IntPtr target=h;int start=version,session=generation;
+   var source=reader;reading=true;
+   System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state){
+     source.Read(target);
+     try{BeginInvoke((Action)delegate{
+       reading=false;
+       if(closing||target!=h||start!=version||session!=generation||GetParent(h)!=Handle)return;
+       if(source.Title!=null)current[index]=source.IsChat?source.Title:null;
+       MergeHistory(source.History);
+       if(source.IsChat&&!names.Contains(source.Title))MergeHistory(new[]{source.Title});
+       RefreshMenus();
+     });}catch(InvalidOperationException){}
+   });
+ };
  p.Controls.Add(panel);p.Controls.Add(box);
+ var reopen=new Button{Text="Open new window",AutoSize=true,Padding=new Padding(16,9,16,9),
+   FlatStyle=FlatStyle.Flat,ForeColor=Color.FromArgb(169,235,186),BackColor=Color.FromArgb(11,35,20),
+   Font=new Font("Segoe UI",11),Visible=false,AccessibleName="Open new window in pane "+(index+1)};
+ reopen.FlatAppearance.BorderColor=Color.FromArgb(56,160,90);
+ panel.Controls.Add(reopen);
+ Action center=delegate{reopen.Location=new Point(Math.Max(0,(panel.Width-reopen.Width)/2),Math.Max(0,(panel.Height-reopen.Height)/2));};
+ panel.Resize+=delegate{center();};reopen.SizeChanged+=delegate{center();};
+ bool retry=false;
+ reopen.Click+=delegate{
+   if(closing||opening>=0||GetParent(h)==Handle||!panel.Visible)return;
+   var owner=Handle;
+   var source=views.FirstOrDefault(x=>Valid(x)&&GetParent(x)==owner&&IsWindowVisible(x));
+   if(source==IntPtr.Zero){reopen.Text="Open Codex first";return;}
+   priorWindows=new HashSet<IntPtr>(AppWindows(pid));
+   int token=++sequence;
+   invoked=false;opening=index;openClock.Restart();
+   reopen.Enabled=false;reopen.Text="Opening...";
+   var old=h;
+   System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state){
+     bool ok=ChatReader.OpenWindow(source,delegate{
+       return opening==index&&sequence==token&&GetParent(source)==owner&&GetParent(old)!=owner;
+     });
+     try{BeginInvoke((Action)delegate{
+       if(closing||opening!=index||sequence!=token||h!=old)return;
+       if(ok)invoked=true;
+       else{opening=-1;retry=true;}
+     });}catch(InvalidOperationException){}
+   });
+ };
  box.SelectionChangeCommitted+=delegate{
- if(!Valid(h))return;
- int i=box.SelectedIndex;box.Enabled=false;
- var proc=new Process{StartInfo=new ProcessStartInfo("powershell.exe","-NoProfile -ExecutionPolicy Bypass -File Switch.ps1 "+h+" @"+i){UseShellExecute=false,CreateNoWindow=true},EnableRaisingEvents=true};
- proc.Exited+=delegate{if(!IsDisposed)BeginInvoke((Action)delegate{box.Enabled=true;if(proc.ExitCode!=0)box.SelectedIndex=-1;proc.Dispose();});};proc.Start();
+   if(box.Busy||!Valid(h)||GetParent(h)!=Handle||box.SelectedIndex<0)return;
+   string wanted=(string)box.SelectedItem;
+   IntPtr original=h,owner=Handle;
+   int request=++version;
+   // Disabling a focused WinForms selector hands focus to a different pane.
+   // Keep focus here and block only repeated commits in this selector.
+   box.Busy=true;box.UseWaitCursor=true;
+   System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state){
+     string error=ChatReader.Switch(original,wanted,delegate{return GetParent(original)==owner;});
+     try{BeginInvoke((Action)delegate{
+       if(closing||original!=h||version!=request)return;
+       box.Busy=false;box.UseWaitCursor=false;
+       if(error==null){
+         current[index]=wanted;
+         Text="Codex Columns   |   Close to detach";
+         if(box.Focused&&!box.DroppedDown&&GetForegroundWindow()==owner&&GetParent(h)==owner)SetForegroundWindow(h);
+       }else Text="Codex Columns   |   Pane "+(index+1)+" - "+error;
+       RefreshMenus();poll();
+     });}catch(InvalidOperationException){}
+   });
  };
  ShowWindow(h,9);Rectangle r;GetWindowRect(h,out r);int style=GetWindowLong(h,-16);int ex=GetWindowLong(h,-20);
  restore+=delegate{if(!Valid(h)||GetParent(h)!=Handle)return;SetWindowLongPtr(h,-8,IntPtr.Zero);SetWindowLong(h,-20,ex);SetWindowLong(h,-16,style);SetWindowPos(h,IntPtr.Zero,r.X,r.Y,r.Width-r.X,r.Height-r.Y,0x74);};
@@ -42,25 +378,57 @@ class Columns:Form {
  if(GetParent(h)!=Handle)throw new Exception("Cannot assign owner");
  SetWindowLong(h,-16,(style&0x3f30ffff)|unchecked((int)0x80000000));
  SetWindowLong(h,-20,ex&~0x40000);
-
- bool hidden=false;
+ Brand(h);
+ views[index]=h;
+ Rectangle last=r;bool hidden=false;
  Action size=delegate{
    if(closing||GetParent(h)!=Handle||WindowState==FormWindowState.Minimized)return;
    if(!panel.Visible){if(!hidden)ShowWindow(h,0);hidden=true;return;}
    var pt=panel.PointToScreen(Point.Empty);
-   if(panel.Width>0&&panel.Height>0)SetWindowPos(h,IntPtr.Zero,pt.X,pt.Y,panel.Width,panel.Height,0x74);
-   hidden=false;
+   if(panel.Width>0&&panel.Height>0)SetWindowPos(h,IntPtr.Zero,pt.X,pt.Y,panel.Width,panel.Height,0x270);
+   GetWindowRect(h,out last); hidden=false;
  };
+ Action raise=delegate{if(!closing&&panel.Visible&&WindowState!=FormWindowState.Minimized&&GetParent(h)==Handle)SetWindowPos(h,IntPtr.Zero,0,0,0,0,0x213);};
+ Activated+=delegate{if(!closing)BeginInvoke(raise);};
+ box.DropDownClosed+=delegate{if(!closing)BeginInvoke(raise);};
  panel.Resize+=delegate{size();};panel.VisibleChanged+=delegate{size();};
  Move+=delegate{size();};Resize+=delegate{size();};
  var timer=new Timer{Interval=300};
  timer.Tick+=delegate{
-   if(closing||!Valid(h)){timer.Stop();return;}
+   if(closing){timer.Stop();return;}
+   if(!Valid(h)||GetParent(h)!=Handle){
+     box.Enabled=false;box.SelectedIndex=-1;
+     if(!Valid(h))views[index]=IntPtr.Zero;
+     var next=FindReplacement(pid,last,index);
+     if(next==IntPtr.Zero){
+       if(opening==index&&openClock.ElapsedMilliseconds>15000){opening=-1;retry=true;}
+       bool ready=views.Any(x=>Valid(x)&&GetParent(x)==Handle&&IsWindowVisible(x));
+       reopen.Text=opening==index?"Opening...":!ready?"Open Codex first":retry?"Retry opening window":"Open new window";
+       reopen.Enabled=opening<0&&ready;reopen.Visible=true;center();
+       Text="Codex Columns   |   Waiting for Codex windows";return;
+     }
+     h=next;views[index]=h;reader=new ChatReader();version++;generation++;
+     box.Busy=false;box.UseWaitCursor=false;
+     names=new string[0];current[index]=null;RefreshMenus();
+     GetWindowRect(h,out r);style=GetWindowLong(h,-16);ex=GetWindowLong(h,-20);
+     SetWindowLongPtr(h,-8,Handle);
+     if(GetParent(h)!=Handle){views[index]=IntPtr.Zero;return;}
+     if(opening==index){opening=-1;invoked=false;}
+     retry=false;reopen.Visible=false;
+     SetWindowLong(h,-16,(style&0x3f30ffff)|unchecked((int)0x80000000));SetWindowLong(h,-20,ex&~0x40000);
+     Brand(h);hidden=false;size();raise();box.Enabled=true;RefreshMenus();poll();
+     if(Array.IndexOf(views,IntPtr.Zero)<0){
+       File.WriteAllLines("handles.txt",Array.ConvertAll(views,x=>x.ToString()));
+       Text="Codex Columns   |   Reconnected - select chats";
+     }
+     return;
+   }
    if(WindowState==FormWindowState.Minimized)return;
+   if(++ticks>=3){ticks=0;poll();}
    Rectangle bounds;GetWindowRect(h,out bounds);var pt=panel.PointToScreen(Point.Empty);
    if(hidden==panel.Visible||bounds.X!=pt.X||bounds.Y!=pt.Y||bounds.Width-pt.X!=panel.Width||bounds.Height-pt.Y!=panel.Height)size();
  };
- timer.Start();FormClosed+=delegate{timer.Dispose();};size();
+ timer.Start();BeginInvoke(raise);FormClosed+=delegate{timer.Dispose();};size();BeginInvoke(poll);
  }
  [STAThread]static void Main(){
  SetProcessDpiAwarenessContext(new IntPtr(-4));Application.EnableVisualStyles();
@@ -102,6 +470,6 @@ class Columns:Form {
  for(int i=0;i<3;i++)f.Attach(ps[i],new IntPtr(int.Parse(ids[i])),i);
  int count=3;if(File.Exists(config))int.TryParse(File.ReadAllText(config),out count);layout(count);
  }catch(Exception e){File.WriteAllText("error.log",e.Message);f.Close();}};
- f.FormClosing+=delegate{f.closing=true;f.restore();};Application.Run(f);
+ f.FormClosing+=delegate{f.closing=true;f.opening=-1;f.restore();};Application.Run(f);
  }
 }

@@ -52,7 +52,7 @@ if(Test-Path handles.txt){$prev=@(Get-Content handles.txt | ForEach-Object {[int
  $history=FindControl $r 'Chat history'
  $options=@()
  if($history){
-   $items=$history.FindAll(4,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::ListItem))
+   $items=$history.FindAll(4,[Windows.Automation.AndCondition]::new([Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Group),[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty,$true)))
    $options=@($items|ForEach-Object {$_.Current.Name -replace '^Unread',''}|Where-Object {$_ -and $_ -notmatch 'No chats$|[\\/\r\n]'}|Select-Object -Unique)
  }
  [IO.File]::WriteAllLines("$PSScriptRoot\names.txt",[string[]]$options,[Text.Encoding]::UTF8)
