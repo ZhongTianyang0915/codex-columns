@@ -1,8 +1,10 @@
 # Codex Columns for Windows
 
-Keep up to three Codex conversations in view. Pick a chat in each pane, drag the dividers, or switch to a single pane to focus. The layout remembers your last pane count.
+Watch one Codex task run while you reply to another. On Windows 11, Columns brings up to three interactive chats into one adjustable layout. Pick a conversation in each pane, drag the dividers, or switch to one pane without closing the others. The launcher remembers your last pane count.
 
 **[Download the latest ZIP](https://github.com/ZhongTianyang0915/codex-columns/releases/latest)** · [简体中文](#简体中文)
+
+<img width="1898" height="1025" alt="Three Codex conversations side by side in resizable panes" src="https://github.com/user-attachments/assets/c6e74f38-7d9c-4a95-a4cb-78957fb10764" />
 
 ## What's new in 4.0.0
 
@@ -26,10 +28,7 @@ If menus stop tracking chats, expand the relevant sidebar groups. To clear cache
 The launcher compiles locally in %LOCALAPPDATA%\CodexColumnsPublic. Chat titles, window IDs, layout and error logs stay there. The utility does not read credentials, submit prompts or upload these files. To remove it, close Columns and delete that folder and the extracted ZIP contents. For an offline build and layout check, run **powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Start.ps1 -Check** from the extracted folder. This does not open chats.
 
 ## 简体中文
-<img width="1898" height="1025" alt="preview" src="https://github.com/user-attachments/assets/c6e74f38-7d9c-4a95-a4cb-78957fb10764" />
-
-
-在同一个工作区中并排查看最多三个 Codex 对话。每栏可独立切换对话，拖动分隔线即可调整宽度。程序会记住上次显示的栏数。
+一个任务还在跑，另一个对话已经需要回复？在 Windows 11 上把最多三个 Codex 对话并排放进同一个窗口，每栏都能独立选择对话、输入和回复。拖动分隔线调整宽度，切回单栏时其他对话仍保持打开。下次启动会记住上次的栏数。
 
 **[下载最新 ZIP](https://github.com/ZhongTianyang0915/codex-columns/releases/latest)**
 
