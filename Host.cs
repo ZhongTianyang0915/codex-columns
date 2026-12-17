@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.IO;
 using System.Diagnostics;
@@ -13,16 +13,19 @@ using Control=System.Windows.Forms.Control;
 // All UI Automation work runs off the WinForms thread. Never open the sidebar
 // just to poll it. The web document has the title even when the sidebar is hidden.
 sealed class ChatReader {
+ static Condition Names(params string[] names){
+   return new OrCondition(names.Select(n=>(Condition)new PropertyCondition(AutomationElement.NameProperty,n)).ToArray());
+ }
+ static readonly string[] Show={"Show sidebar","显示侧边栏","顯示側邊欄","打开侧边栏","開啟側邊欄"};
+ static readonly string[] Hide={"Hide sidebar","隐藏侧边栏","隱藏側邊欄","折叠侧边栏","收起側邊欄"};
  static readonly Condition DocumentFilter=new AndCondition(
    new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Document),
    new PropertyCondition(AutomationElement.AutomationIdProperty,"RootWebArea"));
- static readonly Condition SidebarFilter=new OrCondition(
-   new PropertyCondition(AutomationElement.NameProperty,"Show sidebar"),
-   new PropertyCondition(AutomationElement.NameProperty,"Hide sidebar"));
- static readonly Condition HistoryFilter=new PropertyCondition(AutomationElement.NameProperty,"Chat history");
+ static readonly Condition SidebarFilter=Names(Show.Concat(Hide).ToArray());
+ static readonly Condition HistoryFilter=Names("Chat history","聊天历史记录","聊天记录","對話記錄","聊天記錄","对话历史记录");
  static readonly Condition ToolbarFilter=new AndCondition(
    new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ToolBar),
-   new PropertyCondition(AutomationElement.NameProperty,"Chat toolbar"));
+   Names("Chat toolbar","聊天工具栏","對話工具列","聊天工具列"));
  static readonly Condition RowFilter=new AndCondition(
    new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Group),
    new PropertyCondition(AutomationElement.IsInvokePatternAvailableProperty,true));
@@ -33,12 +36,12 @@ sealed class ChatReader {
  public string[] History;
  public bool IsChat {get{return IsTitle(Title)&&Title==verifiedTitle;}}
  public static bool IsTitle(string s){
-   return !String.IsNullOrWhiteSpace(s)&&s.IndexOfAny(new[]{'\r','\n'})<0&&s!="ChatGPT"&&s!="Codex"&&s!="New chat"
+   return !String.IsNullOrWhiteSpace(s)&&s.IndexOfAny(new[]{'\r','\n'})<0&&s!="ChatGPT"&&s!="Codex"&&!new[]{"New chat","新聊天","新对话","新對話","新增聊天","新增對話","暂无聊天","沒有對話"}.Contains(s)
      &&s!="Drop chats, pages, or projects here"&&!s.EndsWith("No chats")
      &&!System.Text.RegularExpressions.Regex.IsMatch(s,@"^(.+?)\1\d+[smhdwy](?:Next run:.*)?$");
  }
  static string RowTitle(string s){
-   return System.Text.RegularExpressions.Regex.Replace(s??"","^Unread","");
+   return System.Text.RegularExpressions.Regex.Replace(s??"","^(Unread|未读|未讀)","");
  }
  static AutomationElement Document(IntPtr h){
    return AutomationElement.FromHandle(h).FindFirst(TreeScope.Descendants,DocumentFilter);
@@ -49,13 +52,13 @@ sealed class ChatReader {
      var root=AutomationElement.FromHandle(source);
      var file=root.FindFirst(TreeScope.Descendants,new AndCondition(
        new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.MenuItem),
-       new PropertyCondition(AutomationElement.NameProperty,"File")));
+       Names("File","文件","檔案","文件(&F)","檔案(&F)")));
      if(file==null||!stillNeeded())return false;
      menu=(ExpandCollapsePattern)file.GetCurrentPattern(ExpandCollapsePattern.Pattern);
      menu.Expand();
      for(int i=0;i<24&&stillNeeded();i++){
        System.Threading.Thread.Sleep(125);
-       var item=root.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.NameProperty,"New Window"));
+       var item=root.FindFirst(TreeScope.Descendants,Names("New Window","新建窗口","新窗口","新視窗","新增視窗"));
        object action;
        if(item==null||!item.TryGetCurrentPattern(InvokePattern.Pattern,out action))continue;
        if(!stillNeeded())break;
@@ -70,10 +73,10 @@ sealed class ChatReader {
  static AutomationElement Toggle(AutomationElement d,string name){
    return d.FindFirst(TreeScope.Descendants,new AndCondition(
      new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),
-     new PropertyCondition(AutomationElement.NameProperty,name)));
+     Names(name=="Show sidebar"?Show:Hide)));
  }
  static ScrollPattern SidebarScroll(AutomationElement history){
-   var start=history.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.NameProperty,"Pinned"));
+   var start=history.FindFirst(TreeScope.Descendants,Names("Pinned","已固定","已釘選"));
    if(start==null)start=history.FindFirst(TreeScope.Descendants,RowFilter);
    for(var node=start;node!=null&&!Automation.Compare(node,history);node=TreeWalker.RawViewWalker.GetParent(node)){
      object scroll;
@@ -112,7 +115,7 @@ sealed class ChatReader {
          if(history==null)continue;
          var filter=new AndCondition(RowFilter,new OrCondition(
            new PropertyCondition(AutomationElement.NameProperty,wanted),
-           new PropertyCondition(AutomationElement.NameProperty,"Unread"+wanted)));
+           Names("Unread"+wanted,"未读"+wanted,"未讀"+wanted)));
          var hits=history.FindAll(TreeScope.Descendants,filter);
          if(hits.Count==0){
            // Chromium may expose only an empty spacer for offscreen groups.
@@ -170,7 +173,7 @@ sealed class ChatReader {
      if(Title!=verifiedTitle&&IsTitle(Title))
        verifiedTitle=document.FindFirst(TreeScope.Descendants,ToolbarFilter)!=null?Title:null;
      if(toggle==null)toggle=document.FindFirst(TreeScope.Descendants,SidebarFilter);
-     if(toggle==null||toggle.Current.Name!="Hide sidebar"){nextRead=0;return;}
+     if(toggle==null||!Hide.Contains(toggle.Current.Name)){nextRead=0;return;}
      long now=Stopwatch.GetTimestamp();
      if(now<nextRead&&previous==Title)return;
      var history=document.FindFirst(TreeScope.Descendants,HistoryFilter);
@@ -188,6 +191,11 @@ sealed class ChatReader {
 }
 sealed class PaneMenu:ComboBox {
  public bool Busy;
+ public void Choose(string wanted){
+   int index=Items.IndexOf(wanted);
+   if(index<0){Items.Add(wanted);index=Items.IndexOf(wanted);}
+   SelectedIndex=index;OnSelectionChangeCommitted(EventArgs.Empty);
+ }
  public PaneMenu(){IntegralHeight=false;}
  protected override void OnDropDown(EventArgs e){
    var area=Screen.FromControl(this).WorkingArea;
@@ -207,6 +215,38 @@ sealed class PaneMenu:ComboBox {
  }
 }
 class Columns:Form {
+ static int lang;
+ static string L(string en,string cn,string tw){return lang==1?cn:lang==2?tw:en;}
+ static int Ratio(SplitContainer s){
+   return Math.Max(1,Math.Min(9999,(int)Math.Round(s.SplitterDistance*10000.0/Math.Max(1,s.Width-s.SplitterWidth))));
+ }
+ static void ApplyRatio(SplitContainer s,int ratio){
+   int total=s.Width-s.SplitterWidth;
+   if(total>s.Panel1MinSize+s.Panel2MinSize)
+     s.SplitterDistance=Math.Max(s.Panel1MinSize,Math.Min(total-s.Panel2MinSize,(int)Math.Round(total*ratio/10000.0)));
+ }
+ sealed class Workspace{
+   public string Name;
+   public int Count,Left,Middle;
+   public string[] Chats;
+   public override string ToString(){return Name;}
+   static string Encode(string s){return Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(s??""));}
+   static string Decode(string s){return System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(s));}
+   public string Pack(){return String.Join("|",new[]{Encode(Name),Count.ToString(),Left.ToString(),Middle.ToString()}.Concat(Chats.Select(Encode)));}
+   public static Workspace Parse(string line){
+     try{
+       var v=line.Split('|');int n,a,b;
+       if(v.Length!=7||!int.TryParse(v[1],out n)||n<1||n>3||!int.TryParse(v[2],out a)||a<1||a>9999||!int.TryParse(v[3],out b)||b<1||b>9999)return null;
+       string name=Decode(v[0]);if(String.IsNullOrWhiteSpace(name)||name.Length>64)return null;
+       return new Workspace{Name=name,Count=n,Left=a,Middle=b,Chats=v.Skip(4).Select(Decode).ToArray()};
+     }catch(FormatException){return null;}
+   }
+ }
+ static void Store(string file,IEnumerable<Workspace> items){
+   string tmp=file+".new";
+   File.WriteAllLines(tmp,items.Select(x=>x.Pack()),System.Text.Encoding.UTF8);
+   if(File.Exists(file))File.Replace(tmp,file,null);else File.Move(tmp,file);
+ }
  [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr h);
  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr dpi);
@@ -321,7 +361,7 @@ class Columns:Form {
    });
  };
  p.Controls.Add(panel);p.Controls.Add(box);
- var reopen=new Button{Text="Open new window",AutoSize=true,Padding=new Padding(16,9,16,9),
+ var reopen=new Button{Text=L("Open new window","打开新窗口","開啟新視窗"),AutoSize=true,Padding=new Padding(16,9,16,9),
    FlatStyle=FlatStyle.Flat,ForeColor=Color.FromArgb(169,235,186),BackColor=Color.FromArgb(11,35,20),
    Font=new Font("Segoe UI",11),Visible=false,AccessibleName="Open new window in pane "+(index+1)};
  reopen.FlatAppearance.BorderColor=Color.FromArgb(56,160,90);
@@ -333,11 +373,11 @@ class Columns:Form {
    if(closing||opening>=0||GetParent(h)==Handle||!panel.Visible)return;
    var owner=Handle;
    var source=views.FirstOrDefault(x=>Valid(x)&&GetParent(x)==owner&&IsWindowVisible(x));
-   if(source==IntPtr.Zero){reopen.Text="Open Codex first";return;}
+   if(source==IntPtr.Zero){reopen.Text=L("Open Codex first","先打开 Codex","先開啟 Codex");return;}
    priorWindows=new HashSet<IntPtr>(AppWindows(pid));
    int token=++sequence;
    invoked=false;opening=index;openClock.Restart();
-   reopen.Enabled=false;reopen.Text="Opening...";
+   reopen.Enabled=false;reopen.Text=L("Opening...","正在打开…","正在開啟…");
    var old=h;
    System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state){
      bool ok=ChatReader.OpenWindow(source,delegate{
@@ -403,7 +443,7 @@ class Columns:Form {
      if(next==IntPtr.Zero){
        if(opening==index&&openClock.ElapsedMilliseconds>15000){opening=-1;retry=true;}
        bool ready=views.Any(x=>Valid(x)&&GetParent(x)==Handle&&IsWindowVisible(x));
-       reopen.Text=opening==index?"Opening...":!ready?"Open Codex first":retry?"Retry opening window":"Open new window";
+       reopen.Text=opening==index?L("Opening...","正在打开…","正在開啟…"):!ready?L("Open Codex first","先打开 Codex","先開啟 Codex"):retry?L("Retry opening window","重试打开窗口","重試開啟視窗"):L("Open new window","打开新窗口","開啟新視窗");
        reopen.Enabled=opening<0&&ready;reopen.Visible=true;center();
        Text="Codex Columns   |   Waiting for Codex windows";return;
      }
@@ -439,7 +479,9 @@ class Columns:Form {
  var buttons=new Button[3];
  bool test=Array.IndexOf(Environment.GetCommandLineArgs(),"--check")>=0;
  string config=test?"test-layout.txt":"layout.txt";
+ int paneCount=3;
  Action<int> layout=delegate(int count){
+   paneCount=count;
    if(count<1||count>3)count=3;
    a.Panel2Collapsed=count==1;
    b.Panel2Collapsed=count<3;
@@ -454,6 +496,64 @@ class Columns:Form {
    btn.FlatAppearance.BorderSize=0;buttons[i]=btn;bar.Controls.Add(btn);
    btn.Click+=delegate{layout(n);};
  }
+ string spaces=test?"check-spaces.txt":"workspaces.txt";
+ var list=new List<Workspace>();
+ if(!test&&File.Exists(spaces))list.AddRange(File.ReadAllLines(spaces).Select(Workspace.Parse).Where(x=>x!=null));
+ var locale=new ComboBox{Width=118,DropDownStyle=ComboBoxStyle.DropDownList,Font=new Font("Segoe UI",10),AccessibleName="Language"};
+ locale.Items.AddRange(new[]{"English","简体中文","繁體中文"});
+ var select=new ComboBox{Width=180,MaxLength=64,Font=locale.Font,AccessibleName="Workspace",DropDownStyle=ComboBoxStyle.DropDown};
+ select.Items.AddRange(list.ToArray());
+ bar.Controls.Add(select);
+ Func<Button> action=delegate{
+   var button=new Button{FlatStyle=FlatStyle.Flat,Height=36,Width=80,Font=locale.Font,BackColor=Color.FromArgb(11,35,20),ForeColor=Color.LightGreen};
+   bar.Controls.Add(button);return button;
+ };
+ var save=action();var load=action();var remove=action();bar.Controls.Add(locale);
+ bar.AutoScroll=true;
+ foreach(var button in buttons)button.Width=95;
+ int language=0;
+ if(!test&&File.Exists("language.txt"))int.TryParse(File.ReadAllText("language.txt"),out language);
+ locale.SelectedIndexChanged+=delegate{
+   lang=locale.SelectedIndex;
+   buttons[0].Text=L("1  Single","1  单栏","1  單欄");buttons[1].Text=L("2  Split","2  双栏","2  雙欄");buttons[2].Text=L("3  Triple","3  三栏","3  三欄");
+   save.Text=L("Save","保存","儲存");load.Text=L("Load","还原","還原");remove.Text=L("Delete","删除","刪除");
+   select.AccessibleName=L("Workspace name","工作区名称","工作區名稱");
+   f.Text="Codex Columns   |   "+L("Type a workspace name, then Save","输入工作区名称后保存","輸入工作區名稱後儲存");
+ };
+ locale.SelectedIndex=language>=0&&language<=2?language:0;
+ locale.SelectionChangeCommitted+=delegate{try{File.WriteAllText("language.txt",lang.ToString());}catch(IOException){}};
+ Func<Workspace> selected=()=>list.FirstOrDefault(x=>String.Equals(x.Name,select.Text.Trim(),StringComparison.OrdinalIgnoreCase));
+ Func<bool> available=()=>test||!f.menus.Any(m=>m==null||m.Busy||m.DroppedDown);
+ Action missing=delegate{f.Text=L("Choose a saved workspace","请选择已保存的工作区","請選擇已儲存的工作區");};
+ save.Click+=delegate{
+   if(!available())return;
+   string name=select.Text.Trim();
+   if(name.Length==0||name.Length>64){select.Focus();f.Text=L("Enter a name (1-64 characters)","输入 1 至 64 个字符","輸入 1 至 64 個字元");return;}
+   var old=selected();
+   if(old!=null&&MessageBox.Show(f,L("Replace workspace ","替换工作区 ","取代工作區 ")+name+"?","Codex Columns",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+   var item=new Workspace{Name=name,Count=paneCount,Left=Ratio(a),Middle=Ratio(b),Chats=f.current.Select((v,i)=>i<paneCount&&ChatReader.IsTitle(v)?v:"").ToArray()};
+   var next=list.Where(x=>x!=old).Concat(new[]{item}).ToList();
+   try{Store(spaces,next);}catch(Exception e){f.Text=e.Message;return;}
+   list=next;select.Items.Clear();select.Items.AddRange(list.ToArray());select.SelectedItem=item;
+   f.Text=L("Saved locally · ","已在本地保存 · ","已儲存於本機 · ")+name;
+ };
+ load.Click+=delegate{
+   var item=selected();if(item==null){missing();return;}if(!available())return;
+   layout(item.Count);f.PerformLayout();
+   if(item.Count>1)ApplyRatio(a,item.Left);
+   if(item.Count>2)ApplyRatio(b,item.Middle);
+   if(!test)for(int j=0;j<item.Count;j++){
+     if(!String.IsNullOrWhiteSpace(item.Chats[j])&&f.menus[j].Enabled&&f.current[j]!=item.Chats[j])f.menus[j].Choose(item.Chats[j]);
+   }
+   f.Text=L("Layout restored · ","布局已还原 · ","配置已還原 · ")+item.Name;
+ };
+ remove.Click+=delegate{
+   var item=selected();if(item==null){missing();return;}
+   if(MessageBox.Show(f,L("Delete workspace ","删除工作区 ","刪除工作區 ")+item.Name+"?","Codex Columns",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+   var next=list.Where(x=>x!=item).ToList();
+   try{Store(spaces,next);}catch(Exception e){f.Text=e.Message;return;}
+   list=next;select.Items.Remove(item);select.Text="";
+ };
  if(test){
    f.WindowState=FormWindowState.Normal;f.ShowInTaskbar=false;f.Opacity=0;
    f.Shown+=delegate{
@@ -461,7 +561,14 @@ class Columns:Form {
         buttons[n-1].PerformClick();f.PerformLayout();
         if(!a.Panel1.Visible||b.Panel1.Visible!=(n>=2)||b.Panel2.Visible!=(n==3)||File.ReadAllText(config)!=n.ToString()||a.Top<bar.Bottom)Environment.Exit(2);
       }
-      f.Close();
+      f.current[1]="工作 | A";select.Text="Left | 1";a.SplitterDistance=420;b.SplitterDistance=505;save.PerformClick();
+     int left=a.SplitterDistance,mid=b.SplitterDistance;
+     layout(1);select.Text="Solo";save.PerformClick();select.SelectedIndex=0;load.PerformClick();
+     if(paneCount!=3||Math.Abs(a.SplitterDistance-left)>1||Math.Abs(b.SplitterDistance-mid)>1)Environment.Exit(4);
+     var entries=File.ReadAllLines(spaces).Select(Workspace.Parse).ToArray();
+     if(entries.Length!=2||entries[0].Chats[1]!="工作 | A"||entries[1].Count!=1||Workspace.Parse("bad")!=null)Environment.Exit(5);
+     for(int i=0;i<3;i++){locale.SelectedIndex=i;if(lang!=i)Environment.Exit(6);}
+     f.Close();
    };Application.Run(f);return;
  }
  f.Shown+=delegate{try{
