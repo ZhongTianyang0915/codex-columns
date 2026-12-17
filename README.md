@@ -4,7 +4,7 @@ Watch one Codex task run while you reply to another. On Windows 11, Columns brin
 
 **[Download the latest ZIP](https://github.com/ZhongTianyang0915/codex-columns/releases/latest)** · [简体中文](#简体中文)
 
-<img width="1898" height="1025" alt="Three Codex conversations side by side in resizable panes" src="https://github.com/user-attachments/assets/c6e74f38-7d9c-4a95-a4cb-78957fb10764" />
+![Mock workspace with three fictional chats about a balcony garden](preview.png)
 
 ## Workspaces in 4.1
 
