@@ -6,7 +6,15 @@ Watch one Codex task run while you reply to another. On Windows 11, Columns brin
 
 ![Mock workspace with three fictional chats about a balcony garden](preview.png)
 
-## Workspaces in 4.1
+## Workspace recovery in 4.2
+
+**Load** restores the layout first and checks each saved title separately. A count such as **2/3 titles confirmed** means one pane still needs attention. A match requires both the document title and the chat toolbar. Panes without a saved title are left alone.
+
+- **Not found** — expand the matching group in that pane, then click **Retry** there. If the chat was renamed, choose it manually and save the workspace again.
+- **Duplicate title** — select the intended chat in the native sidebar. Columns does not choose between detected duplicates. Dismiss the notice with **×**. Hidden or unloaded duplicates cannot always be detected. A title check cannot establish a unique conversation ID.
+- **Disconnected** — use **Open new window** if available. After reconnection, retry only that pane. Check the selected chat before typing.
+
+The preview above is a mockup with fictional conversations.
 
 Choose English, 简体中文 or 繁體中文 in the top bar. Resize the panes, type a name and click **Save**. Choose a name and click **Load** or **Delete**. The local `workspaces.txt` holds the pane count, proportions and visible chat titles as reversible text. Anyone who can read the file can recover those titles. New chats have no saved title. Loading skips blank slots and unavailable panes. Expand the matching sidebar groups first and verify titles, especially after switching accounts. Language matching depends on the desktop app’s accessibility labels.
 
@@ -34,7 +42,15 @@ The launcher compiles locally in %LOCALAPPDATA%\CodexColumnsPublic. Chat titles,
 
 **[下载最新 ZIP](https://github.com/ZhongTianyang0915/codex-columns/releases/latest)**
 
-### 4.1 工作区
+### 4.2 工作区恢复
+
+点击**还原**后，先恢复分栏，再逐栏核对已保存的会话标题。只有标题匹配并且检测到会话工具栏，才计入确认数。若显示 **2/3 标题已确认**，还有一栏需要检查。没有保存标题的栏位不会自动切换。
+
+- **未找到**时，在对应窗口展开侧栏分组，点击该栏的**重试**。会话改名后请手动选择并重新保存工作区。
+- **同名**时，程序不会在检测到的多个匹配中自动选择。请在原生侧栏中手动选择，用 **×** 关闭提示。未加载或隐藏的同名项仍有可能无法识别，标题匹配不等于唯一会话 ID 匹配。
+- **窗口断开**时，可用**打开新窗口**补开，重连后只重试该栏。输入前请核对实际会话。
+
+上方预览使用虚构会话绘制。
 
 在顶栏选择 English、简体中文或繁體中文，调整栏宽，输入工作区名称后点击**保存**。选中名称后可**还原**或**删除**。`workspaces.txt` 以可逆编码在本地保存栏数、比例和可见的会话标题。能读取此文件的人可以还原标题。新对话、空白栏和不可用窗口不会自动切换。请先展开相关分组，切换账号后注意核对标题。识别效果取决于桌面应用提供的辅助功能标签。
 
