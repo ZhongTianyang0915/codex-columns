@@ -17,7 +17,7 @@ try{
     }
     $running=Get-Process -Name Columns -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $frame} | Select-Object -First 1
     if(!$running){
-        $sources=@('Host.cs','MatrixColumns.ico')
+        $sources=@('Host.cs','Quota.cs','QuotaModel.cs','MatrixColumns.ico')
         $rebuild=$Check -or !(Test-Path -LiteralPath $frame)
         foreach($name in $sources){
             $from=Join-Path $PSScriptRoot $name
@@ -29,7 +29,7 @@ try{
             $temp=Join-Path $dest ('build-'+[guid]::NewGuid()+'.exe')
             $params=@('/nologo','/target:winexe','/platform:x64','/optimize+','/codepage:65001',
                 "/reference:$wpf\UIAutomationClient.dll","/reference:$wpf\UIAutomationTypes.dll","/reference:$wpf\WindowsBase.dll",
-                "/win32icon:$PSScriptRoot\MatrixColumns.ico","/out:$temp","$PSScriptRoot\Host.cs")
+                "/win32icon:$PSScriptRoot\MatrixColumns.ico","/out:$temp","/reference:System.Web.Extensions.dll","$PSScriptRoot\Host.cs","$PSScriptRoot\Quota.cs","$PSScriptRoot\QuotaModel.cs")
             $log=& $compiler @params
             if($LASTEXITCODE -ne 0){throw "Build failed. $($log -join ' ')"}
             if(Test-Path -LiteralPath $frame){[IO.File]::Replace($temp,$frame,"$dest\previous.exe")}
@@ -44,6 +44,10 @@ try{
     if($Check){
         $p=Start-Process -FilePath $frame -WorkingDirectory $dest -ArgumentList '--check' -Wait -PassThru -WindowStyle Hidden
         if($p.ExitCode -or !(Test-Path -LiteralPath "$dest\test-layout.txt")){throw "Layout test failed ($($p.ExitCode))."}
+        & $compiler /nologo /codepage:65001 /platform:x64 /target:exe /r:System.Web.Extensions.dll "/out:$dest\QuotaTests.exe" "$PSScriptRoot\QuotaModel.cs" "$PSScriptRoot\QuotaTests.cs"
+        if($LASTEXITCODE){throw 'Quota self-test build failed.'}
+        & "$dest\QuotaTests.exe"
+        if($LASTEXITCODE){throw 'Quota self-test failed.'}
         & $launch -Check -Directory $dest
         Write-Output 'Passed offline build, layout, language, menu, session and launch checks.'
         return
@@ -53,7 +57,7 @@ try{
     if($owned){$mutex.ReleaseMutex()}
     $mutex.Dispose()
     if($Check){
-        foreach($name in 'Columns.exe','Host.cs','MatrixColumns.ico','test-layout.txt','check-spaces.txt','check-session.txt'){
+        foreach($name in 'Columns.exe','QuotaTests.exe','Host.cs','Quota.cs','QuotaModel.cs','MatrixColumns.ico','test-layout.txt','check-spaces.txt','check-session.txt'){
             $testFile=Join-Path $dest $name
             if(Test-Path -LiteralPath $testFile){Remove-Item -LiteralPath $testFile -Force -ErrorAction SilentlyContinue}
         }

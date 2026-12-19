@@ -596,7 +596,10 @@ sealed class PaneMenu:MatrixCombo {
    base.WndProc(ref m);
  }
 }
-class Columns:Form {
+partial class Columns:Form {
+ partial void StartQuota();
+ partial void ClearQuota();
+ partial void StopQuota();
  static int lang;
  static string L(string en,string cn,string tw){return lang==1?cn:lang==2?tw:en;}
  enum Live {Unknown,Ready,Running,Approval,Input,Ended,Offline,Opening,Restoring,Checking,Attention,Login,Refreshing}
@@ -663,14 +666,8 @@ class Columns:Form {
      int x=gap*2+r;
      var flags=TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix;
      string text=Number+"  "+Label;
-     int sw=TextRenderer.MeasureText(g,text,Font,Size.Empty,flags).Width;
-     if(sw>w-x-gap)text=Number+" "+Label;
+     if(TextRenderer.MeasureText(g,text,Font,Size.Empty,flags).Width>w-x-gap)text=Number+" "+Label;
      TextRenderer.DrawText(g,text,Font,new Rectangle(x,0,Math.Max(1,w-x-gap),h),c,flags|TextFormatFlags.EndEllipsis);
-     x+=sw+gap*2;
-     if(!String.IsNullOrEmpty(Chat)&&w-x>Math.Max(60,h*2)){
-       using(var line=new Pen(Color.FromArgb(50,91,66)))g.DrawLine(line,x-gap,h/4,x-gap,h-h/4);
-       TextRenderer.DrawText(g,Chat,Font,new Rectangle(x,0,w-x-gap,h),Color.FromArgb(166,208,181),flags|TextFormatFlags.EndEllipsis);
-     }
      if(FocusPane)using(var pen=new Pen(c,2))g.DrawLine(pen,1,h-2,w-2,h-2);
    }
  }
@@ -746,6 +743,10 @@ class Columns:Form {
      L("Choose Single, Split or Triple. Drag a divider to resize the panes. Closing Columns detaches the Codex windows and keeps them open.",
        "选择单栏、双栏或三栏，拖动分隔线调整宽度。关闭 Columns 后，原来的 Codex 窗口会独立显示。",
        "選擇單欄、雙欄或三欄，拖曳分隔線調整寬度。關閉 Columns 後，原本的 Codex 視窗會獨立顯示。"));
+   section(L("Account limits","账号额度","帳號額度"),
+     L("The title bar shows remaining quota for the account. Hover over it for usage and reset times. A dash means no current reading. Press Ctrl+Shift+Q with the toolbar focused to hide or show quota.",
+       "标题栏显示账号剩余额度。悬停查看已用比例和重置倒计时。横线表示暂无读数。焦点在工具栏时按 Ctrl+Shift+Q 隐藏或显示额度。",
+       "標題列顯示帳號剩餘額度。將滑鼠移到上方可查看用量與重設倒數。橫線表示暫無讀值。焦點在工具列時按 Ctrl+Shift+Q 隱藏或顯示額度。"));
    section(L("Task status","任务状态","任務狀態"),
      L("Click a status to show that pane. Ready ↑ means the input is available again. Hidden panes show the last observation. Check the chat for results or approvals.",
        "点击状态可定位到该栏。「已就绪 ↑」表示输入区恢复可用。隐藏栏显示上次状态。任务结果和授权请求请在会话内确认。",
@@ -981,6 +982,7 @@ class Columns:Form {
    appliedList=ticket;MergeHistory(history);
  }
  void ResetDesktop(bool login){
+   ClearQuota();
    generation++;names=new string[0];appliedList=requestNumber;
    probeVersion++;probing=false;
    signedOut=login;workspace=null;pending=null;
@@ -1523,13 +1525,14 @@ class Columns:Form {
  Action placeHeader=delegate{
    int w=header.ClientSize.Width;if(w<1)return;
    int gap=6;
-   int min=TextRenderer.MeasureText(L("3  Disconnected","3  上次待授权","3  上次待核准"),f.taskCells[0].Font).Width+toolHeight;
-   bool stack=w-toolWidth<min*3+gap*4;
+   int cellWidth=TextRenderer.MeasureText(L("3  Last Needs input","3  上次待授权","3  上次待核准"),f.taskCells[0].Font,
+       Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width+toolHeight+2;
+   int groupWidth=Math.Min(w,3*cellWidth);
+   bool stack=w<toolWidth+groupWidth+gap;
    int line=toolHeight+(w<toolWidth?SystemInformation.HorizontalScrollBarHeight:0);
-   bar.SetBounds(0,0,stack?w:toolWidth,line);
-   int offset=stack?0:toolWidth+gap;
    int sh=stack?Math.Max(30,toolHeight-5):toolHeight;
-   tasks.SetBounds(offset,stack?line:0,Math.Max(1,w-offset),sh);
+   tasks.SetBounds(0,0,groupWidth,sh);
+   bar.SetBounds(stack?0:groupWidth+gap,stack?sh:0,stack?w:toolWidth,line);
    for(int i=0;i<3;i++){
      int left=i*tasks.Width/3+3, right=(i+1)*tasks.Width/3-3;
      f.taskCells[i].SetBounds(left,3,Math.Max(1,right-left),sh-6);
@@ -1738,9 +1741,10 @@ class Columns:Form {
      if(!reconnect)f.menus[i].ResumeLast(saved.Chats[i]);
    }
  }
- ready=true;persist.Start();
+ ready=true;persist.Start();f.StartQuota();
  }catch(Exception e){File.WriteAllText("error.log",e.Message);f.Close();}};
  f.FormClosing+=delegate{
+   f.StopQuota();
    f.closing=true;f.opening=-1;persist.Stop();
    try{if(ready)f.Checkpoint(SessionFile,paneCount,a,b,true);}
    finally{f.restore();}

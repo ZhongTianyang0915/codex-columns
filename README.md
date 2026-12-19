@@ -6,13 +6,29 @@ Keep up to three Codex chats side by side. Follow a running task in one pane, as
 
 ![Illustration of a three-pane layout with fictional balcony garden chats](preview.png)
 
-*The illustration uses fictional chats. The status strip below shows the controls added in v4.4.*
+*The illustration uses fictional conversations. The two examples below show the updated controls with simulated data.*
+
+## Remaining account quota
+
+![Example of a 5-hour window with 16 percent remaining and a weekly window with 72 percent remaining](quota-preview.png)
+
+The right side of the title bar shows the percentage **remaining** for each reported Codex limit. All panes share this reading. Hover for usage, local reset times and countdowns. Narrow windows show a shorter label. When no limit is available, a dash replaces the percentage. A weekly-only account shows one window.
+
+| Remaining | 50% or more | 20% to below 50% | 5% to below 20% | Below 5% |
+| --- | --- | --- | --- | --- |
+| Color | Green | Yellow | Orange | Red |
+
+With the toolbar focused, press **Ctrl+Shift+Q** to hide the display and stop quota checks. Press again to turn them back on. The preference is stored locally as `quota.off` when disabled.
+
+Columns starts the Store app’s bundled Codex helper briefly every 60 seconds. It uses the [〔↗ Codex App Server〕](https://learn.chatgpt.com/docs/app-server) via standard input and output to read `account/rateLimits/read`. A failed read gets one early retry. The feature needs a supported Store installation, a signed-in account and network access. It does not spend reset credits or save quota responses to disk.
+
+On a detected sign-out, desktop process change or sign-in file change, Columns clears the previous reading and rejects late responses. File-backed logins use directory change notifications for `auth.json` in the Codex home, without opening that file. Some sign-in changes may only appear on the next refresh. The reading reflects the account available to the bundled helper.
 
 ## Check three tasks at a glance
 
-![Fictional tasks showing Running, Needs input and Approval](task-status.png)
+![Compact task controls showing Running, Needs input and Approval](task-status.png)
 
-Click a status to focus its pane. For a hidden pane, Columns expands the layout first. On narrow windows the strip moves below the toolbar.
+The three numbered buttons stay together on the left. Hover for a chat title or click to focus that pane. For a hidden pane, Columns expands the layout first. The other controls move to the next row when space is tight.
 
 | Status | What it means |
 | --- | --- |
@@ -26,7 +42,7 @@ Columns infers status from the desktop controls. Their labels can vary by app ve
 ## Start in one click
 
 1. Use Windows 11 x64 with the Microsoft Store Codex desktop app, Windows PowerShell 5.1 and the .NET Framework x64 compiler. No administrator privileges or separate .NET SDK are required.
-2. Download **codex-columns-v4.4.0.zip** from the release assets and extract the entire folder. Open **CodexColumns.exe**. The first launch builds the window manager locally. To upgrade, close the previous Columns frame first. You can keep Codex open.
+2. Download **codex-columns-v4.5.0.zip** from the release assets and extract the entire folder. Open **CodexColumns.exe**. The first launch builds the window manager locally. To upgrade, close the previous Columns frame first. You can keep Codex open.
 3. Sign in if prompted and open the Codex chat view. The launcher starts Codex if needed, reuses open windows and brings an existing Columns frame forward. Keep Columns open while the remaining panes load.
 4. Expand the groups you use in the native Codex sidebar. Pick a title above a pane or choose **＋ New chat**. Choose **Refresh from sidebar** at the bottom of the menu after renaming or removing a chat.
 
@@ -73,9 +89,26 @@ Close Columns before clearing files. You can remove a leftover `names.txt` from 
 
 [〔↓ 下载 Windows 最新发行版〕](https://github.com/ZhongTianyang0915/codex-columns/releases/latest)
 
+### 账号剩余额度
+
+标题栏右侧显示 Codex 返回的各周期**剩余百分比**，三栏共用一份读数。悬停可查看已用比例、本地重置时间和倒计时。窗口较窄时会精简文字。如果只返回周额度，就只显示一项。横线表示暂时没有数据。
+
+| 剩余额度 | 颜色 |
+| --- | --- |
+| ≥ 50% | 绿色 |
+| ≥ 20% 且 < 50% | 黄色 |
+| ≥ 5% 且 < 20% | 橙色 |
+| < 5% | 红色 |
+
+焦点在工具栏时按 **Ctrl+Shift+Q** 可隐藏额度并停止查询，再按一次恢复。关闭时会在本机运行目录保留 `quota.off` 标记。
+
+默认每 60 秒短暂启动一次商店版 Codex 自带的辅助程序，通过[〔↗ Codex App Server〕](https://learn.chatgpt.com/docs/app-server) 的标准输入输出调用 `account/rateLimits/read`。读取失败后会提前重试一次。功能需要兼容的商店版、已登录账号和网络连接。程序不会消耗重置次数，也不会将额度响应写入磁盘。
+
+检测到退出登录、桌面进程更换或登录文件变化时，会清空旧读数，忽略迟到的响应。文件登录模式下只监听 Codex 主目录中 `auth.json` 的文件变更通知，不打开该文件。部分登录变更可能在下次刷新时才体现，读数以辅助程序当前能识别的账号为准。
+
 ### 任务状态栏
 
-点击状态可定位到对应栏位。若该栏已隐藏，程序会展开布局。窗口较窄时，状态栏自动移到工具栏下方。
+三个编号按钮集中在左侧。悬停查看会话标题，点击定位到相应栏位。若该栏已隐藏，程序会先展开布局。窗口宽度不足时，其余控件自动换行。
 
 | 状态 | 如何使用 |
 | --- | --- |
@@ -89,7 +122,7 @@ Close Columns before clearing files. You can remove a leftover `names.txt` from 
 ### 一键启动
 
 1. 需要 Windows 11 x64、微软商店版 Codex、Windows PowerShell 5.1 和 .NET Framework 64 位 C# 编译器。无需管理员权限或另装 .NET SDK。
-2. 在发行版附件中下载 **codex-columns-v4.4.0.zip**，完整解压并双击 **CodexColumns.exe**。首次启动会在本机编译分栏程序。 升级前先关闭旧版 Columns 外框，可保留 Codex 窗口。
+2. 在发行版附件中下载 **codex-columns-v4.5.0.zip**，完整解压并双击 **CodexColumns.exe**。首次启动会在本机编译分栏程序。 升级前先关闭旧版 Columns 外框，可保留 Codex 窗口。
 3. 按提示登录并进入 Codex 聊天界面。启动器会按需打开 Codex、复用已有窗口或将现有分栏置于前台。请等待其余栏位加载。
 4. 在 Codex 侧栏展开常用分组。点击每栏顶部的菜单选择标题或「＋ 新聊天」。会话改名或删除后，可点击菜单底部的「从侧栏刷新」。
 
