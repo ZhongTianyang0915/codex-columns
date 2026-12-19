@@ -1,128 +1,152 @@
-﻿param([int[]]$Handles)
+﻿param([string]$Directory=(Join-Path $env:LOCALAPPDATA 'CodexColumnsPublic'),[switch]$Check,[switch]$Matrix)
 $ErrorActionPreference='Stop'
-Add-Type -AssemblyName UIAutomationClient, System.Windows.Forms
-Add-Type @"
+$matrixScript=Join-Path $env:LOCALAPPDATA 'CodexMatrix\Start-CodexMatrix.ps1'
+$framePath=Join-Path $Directory 'Columns.exe'
+
+function Get-ColumnLaunchAction([bool]$running,[bool]$shown,[bool]$hostOpen,[bool]$attached) {
+    if($hostOpen -and $attached){return 'Focus'}
+    if(!$running){return 'Start'}
+    if(!$shown){return 'Wake'}
+    if($hostOpen){return 'Reconnect'}
+    return 'Attach'
+}
+
+function Initialize-ColumnWindows {
+    if('ColumnLaunchWindows' -as [type]){return}
+    Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
-public class Tile {
-[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
-[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int cmd);
-[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr z,int x,int y,int w,int height,int flags);
+public static class ColumnLaunchWindows {
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr p,IntPtr after,string cls,string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w,out int pid);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr w,uint which);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr w);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr w,int cmd);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
+    public static int Status(int[] pids,IntPtr frame,out int desktopId) { desktopId=0;
+        IntPtr w=IntPtr.Zero;
+        int state=0;
+        // An owned pane has no MainWindowHandle on the Codex process.
+        while((w=FindWindowEx(IntPtr.Zero,w,"Chrome_WidgetWin_1","ChatGPT"))!=IntPtr.Zero){
+            int pid;
+            if(GetWindowThreadProcessId(w,out pid)==0||Array.IndexOf(pids,pid)<0)continue;
+            var parent=GetWindow(w,4);
+            if(frame!=IntPtr.Zero&&parent==frame)return 2;
+            if(parent==IntPtr.Zero&&IsWindowVisible(w)&&state==0){state=1;desktopId=pid;}
+        }
+        return state;
+    }
+    public static void Focus(IntPtr w) {
+        if(w==IntPtr.Zero)return;
+        if(IsIconic(w))ShowWindowAsync(w,9);
+        SetForegroundWindow(w);
+    }
 }
 "@
-[void][Tile]::SetThreadDpiAwarenessContext([IntPtr](-4))
-function FindWindows {
-  [Windows.Automation.AutomationElement]::RootElement.FindAll(2,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$appId)) | Where-Object {$_.Current.Name -eq 'ChatGPT' -and $_.Current.ClassName -eq 'Chrome_WidgetWin_1'} | ForEach-Object {$_.Current.NativeWindowHandle}
 }
-function FindControl($root,$s){
- $labels=switch($s){
-  'File' {'File';'文件';'檔案';'文件(&F)';'檔案(&F)'}
-  'New Window' {'New Window';'新建窗口';'新窗口';'新視窗';'新增視窗'}
-  'Show sidebar' {'Show sidebar';'显示侧边栏';'顯示側邊欄'}
-  'Chat history' {'Chat history';'聊天历史记录';'對話記錄';'聊天记录'}
-  default {$s}
- }
- foreach($label in $labels){
-  $item=$root.FindFirst(4,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$label))
-  if($item){return $item}
- }
+
+function Get-ColumnDesktopState([string]$exe) {
+    $frame=Get-Process -Name Columns -ErrorAction SilentlyContinue |
+        Where-Object {$_.Path -eq $framePath} |
+        Select-Object -First 1
+    $handle=[IntPtr]::Zero
+    if($frame){$handle=$frame.MainWindowHandle}
+    $ids=[int[]]@(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue |
+        Where-Object {$_.Path -eq $exe} | Select-Object -ExpandProperty Id)
+    $desktopId=0; $mode=[ColumnLaunchWindows]::Status($ids,$handle,[ref]$desktopId)
+    $action=Get-ColumnLaunchAction ($ids.Count -gt 0) ($mode -gt 0) ($null -ne $frame) ($mode -eq 2)
+    [pscustomobject]@{Action=$action;Frame=$frame;Handle=$handle;DesktopId=$desktopId}
 }
-function Get-PaneSlots([int[]]$windows,[int[]]$saved) {
- $slots=[int[]]@(0,0,0)
- for($i=0;$i -lt 3 -and $i -lt $saved.Count;$i++){
-   if($saved[$i] -in $windows -and $saved[$i] -notin $slots){$slots[$i]=$saved[$i]}
- }
- foreach($window in $windows){
-   $empty=[array]::IndexOf($slots,0)
-   if($empty -lt 0){break}
-   if($window -and $window -notin $slots){$slots[$empty]=$window}
- }
- $slots
+
+function Start-ColumnDesktop {
+    $info=[Diagnostics.ProcessStartInfo]::new()
+    $info.FileName=Join-Path $PSHOME 'powershell.exe'
+    $info.Arguments='-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "'+$matrixScript+'"'
+    $info.WorkingDirectory=Split-Path -Parent $matrixScript
+    $info.UseShellExecute=$false
+    $info.CreateNoWindow=$true
+    $info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+    $child=[Diagnostics.Process]::Start($info)
+    $child.Dispose()
 }
-function Wait-MenuAction([int]$hwnd,$label,$pattern,[int]$tries=80){
- for($i=0;$i -lt $tries;$i++){
-   try{
-     $root=[Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)
-     if($null -ne $root -and $root.Current.ProcessId -eq $appId){
-       $item=FindControl $root $label
-       $action=$null
-       if($null -ne $item -and $item.Current.IsEnabled -and $item.TryGetCurrentPattern($pattern,[ref]$action) -and $null -ne $action){return $action}
-     }
-   }catch [Windows.Automation.ElementNotAvailableException]{}catch [System.Runtime.InteropServices.COMException]{}
-   Start-Sleep -Milliseconds 250
- }
- throw "Codex menu '$label' was not ready. Wait for Codex to finish loading, then open Codex Columns again."
+
+function Show-ColumnDesktop([string]$family) {
+    # Reopen the registered app once if only a tray process remains.
+    Start-Process -FilePath "$env:SystemRoot\explorer.exe" -WindowStyle Hidden -ArgumentList ('shell:AppsFolder\'+$family+'!App')
 }
-function Open-ExtraPane([int]$source){
- $before=@(FindWindows)
- if($source -notin $before){throw 'The original Codex window closed. Reopen Codex Columns.'}
- [void][Tile]::ShowWindowAsync([IntPtr]$source,9)
- $menu=Wait-MenuAction $source 'File' ([Windows.Automation.ExpandCollapsePattern]::Pattern)
- $menu.Expand()
- try{
-   $command=Wait-MenuAction $source 'New Window' ([Windows.Automation.InvokePattern]::Pattern) 32
-   $command.Invoke()
- }catch{
-   try{$menu.Collapse()}catch{}
-   throw
- }
- for($i=0;$i -lt 80;$i++){
-   Start-Sleep -Milliseconds 300
-   $fresh=@(FindWindows | Where-Object {$_ -notin $before})
-   if($fresh.Count -eq 1){return $fresh[0]}
-   if($fresh.Count -gt 1){throw 'Multiple new Codex windows detected. Reopen Codex Matrix Columns.'}
- }
- throw 'No new Codex window appeared. Reopen Codex Matrix Columns.'
+
+function Show-ColumnFrame($state) {
+    if($state.Handle -ne [IntPtr]::Zero){[ColumnLaunchWindows]::Focus($state.Handle)}
+    if($state.Frame -and !$state.Frame.HasExited){
+        [void](New-Object -ComObject WScript.Shell).AppActivate($state.Frame.Id)
+    }
 }
-Set-Location $PSScriptRoot
-if(Get-Process Columns -ErrorAction SilentlyContinue){return}
-try{
- $appId=(Get-Process ChatGPT | Where-Object {$_.MainWindowHandle -ne 0} | Select-Object -First 1).Id
- if(!$appId){throw 'Open Codex first.'}
- $all=@()
- for($i=0;$i -lt 60;$i++){
-   $all=@(FindWindows)
-   if($all.Count){break}
-   Start-Sleep -Milliseconds 300
- }
- if(!$all.Count){throw 'No Codex window found. Open the Codex window from the system tray first.'}
- $created=@()
- if($Handles){
-   if($Handles.Count -eq 4){$Handles=$Handles[1..3]}
-   if($Handles.Count -ne 3 -or @($Handles|Select-Object -Unique).Count -ne 3 -or @($Handles | Where-Object {$_ -notin $all}).Count){throw 'Window mismatch'}
- }else{
-   $saved=@()
-   if(Test-Path handles.txt){$saved=@(Get-Content handles.txt |ForEach-Object {$_ -as [int]})}
-   $Handles=@(Get-PaneSlots $all $saved)
-   # Use the same ready source for every request. Newly created windows can take time to render.
-   $source=$all[0]
-   for($i=0;$i -lt 3;$i++){
-     if($Handles[$i]){continue}
-     $Handles[$i]=Open-ExtraPane $source
-     $created+=$i
-     [void](Wait-MenuAction $Handles[$i] 'File' ([Windows.Automation.ExpandCollapsePattern]::Pattern) 120)
-   }
- }
- # Refresh cached entries without changing the sidebar on reused windows.
- if($created.Count){
-   try{
-     $root=[Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Handles[$created[-1]])
-     $toggle=FindControl $root 'Show sidebar'
-     if($toggle){$toggle.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand();Start-Sleep -Milliseconds 700}
-     $history=FindControl $root 'Chat history'
-     if($history){
-       $condition=[Windows.Automation.AndCondition]::new(
-         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Group),
-         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty,$true))
-       $options=@($history.FindAll(4,$condition)|ForEach-Object {$_.Current.Name -replace '^(Unread|未读|未讀)',''}|Where-Object {$_ -and $_ -notmatch 'No chats$|[\\/\r\n]'}|Select-Object -Unique)
-       if($options.Count -gt 0){$options | Set-Content names.txt -Encoding UTF8}
-     }
-   }catch{Write-Warning 'Sidebar unavailable. Keeping the existing menu cache.'}
- }
- $now=@(FindWindows)
- if(@($Handles|Where-Object {$_ -notin $now}).Count -or @($Handles|Select-Object -Unique).Count -ne 3){throw 'Codex windows changed during startup. Reopen Codex Matrix Columns.'}
- if(!(Test-Path .\Columns.exe)){throw 'Missing v4 Columns.exe'}
- if(Get-Process Columns -ErrorAction SilentlyContinue){return}
- $Handles | Set-Content handles.txt -Encoding ASCII
- Start-Process -FilePath "$PSScriptRoot\Columns.exe" -WorkingDirectory $PSScriptRoot -WindowStyle Maximized
-}catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,"Codex Columns")}
+
+function Connect-Columns([int]$desktopId) {
+    if($desktopId -le 0){throw 'The Codex window is no longer available.'}
+    $instance=Start-Process -FilePath $framePath -WorkingDirectory $Directory -WindowStyle Maximized -ArgumentList "--reconnect $desktopId" -PassThru
+    try{
+        if($instance.WaitForExit(1000)){
+            throw 'The Columns frame closed during startup. Open Codex and try again.'
+        }
+    }finally{$instance.Dispose()}
+}
+
+function Invoke-ColumnLaunch([string]$exe,[string]$family) {
+    $started=$false
+    $woken=$false
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $wakeAt=1800
+    while($clock.ElapsedMilliseconds -lt 90000){
+        $state=Get-ColumnDesktopState $exe
+        switch($state.Action){
+            'Focus'     { Show-ColumnFrame $state; return }
+            'Reconnect' { Show-ColumnFrame $state; return }
+            'Attach'    { Connect-Columns $state.DesktopId; return }
+            'Start'     {
+                if(!$started){
+                    if($Matrix){
+                        if(!(Test-Path -LiteralPath $matrixScript)){throw 'Install Codex Matrix first, or start Codex Columns without --matrix.'}
+                        Start-ColumnDesktop
+                    }else{
+                        Show-ColumnDesktop $family
+                    }
+                    $started=$true
+                    $wakeAt=$clock.ElapsedMilliseconds+27000
+                }
+            }
+            'Wake' {
+                if(!$woken -and $clock.ElapsedMilliseconds -ge $wakeAt){
+                    Show-ColumnDesktop $family
+                    $woken=$true
+                }
+            }
+        }
+        Start-Sleep -Milliseconds 450
+    }
+    throw 'Codex did not show a window. Finish signing in, then open Codex Columns again.'
+}
+
+Initialize-ColumnWindows
+if($Check){
+    foreach($item in @(
+        @($false,$false,$false,$false,'Start'),
+        @($true,$true,$false,$false,'Attach'),
+        @($true,$true,$true,$true,'Focus'),
+        @($true,$false,$true,$true,'Focus'),
+        @($true,$false,$false,$false,'Wake'),
+        @($false,$false,$true,$false,'Start'),
+        @($true,$true,$true,$false,'Reconnect'),
+        @($true,$false,$true,$false,'Wake')
+    )){
+        if((Get-ColumnLaunchAction $item[0] $item[1] $item[2] $item[3]) -ne $item[4]){throw 'Launch routing test failed.'}
+    }
+    return
+}
+if(!(Test-Path -LiteralPath $framePath)){throw 'Run Start.cmd first.'}
+$package=Get-AppxPackage -Name OpenAI.Codex|Sort-Object Version -Descending|Select-Object -First 1
+if(!$package){throw 'Microsoft Store Codex was not found.'}
+$exe=Join-Path $package.InstallLocation 'app\ChatGPT.exe'
+if(!(Test-Path -LiteralPath $exe)){throw 'This desktop app version does not match the supported Windows build.'}
+Invoke-ColumnLaunch $exe $package.PackageFamilyName
