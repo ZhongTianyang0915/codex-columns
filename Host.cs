@@ -10,6 +10,12 @@ using System.Windows.Automation;
 using Action=System.Action;
 using Control=System.Windows.Forms.Control;
 
+// One live snapshot can travel back with a navigation on its worker thread.
+// It is consumed by the requesting pane only, after version and ownership checks.
+static class NavigationList {
+ [ThreadStatic] public static string[] Snapshot;
+ public static string[] Take(){var result=Snapshot;Snapshot=null;return result;}
+}
 // All UI Automation work runs off the WinForms thread. Never open the sidebar
 // just to poll it. The web document has the title even when the sidebar is hidden.
 public sealed class ChatReader {
@@ -45,6 +51,8 @@ public sealed class ChatReader {
  public string Title;
  public bool IsNewChat;
  public string[] History;
+ public bool SignedOut;
+ public string[] Signals;
  public bool IsChat {get{return IsTitle(Title)&&Title==verifiedTitle;}}
  public static bool IsTitle(string s){
    return !String.IsNullOrWhiteSpace(s)&&s.IndexOfAny(new[]{'\r','\n'})<0&&!NewChatTitle(s)&&s!="暂无聊天"&&s!="沒有對話"
@@ -213,14 +221,91 @@ public sealed class ChatReader {
  static bool Confirm(AutomationElement doc,string wanted){
    return doc!=null&&doc.Current.Name==wanted&&doc.FindFirst(TreeScope.Descendants,ToolbarFilter)!=null;
  }
- static string Verify(AutomationElement doc,string wanted){
+ static string Verify(AutomationElement doc,string wanted,bool invokedUnique=false){
+   if(!Confirm(doc,wanted))return "Chat switch not confirmed";
    var list=doc.FindFirst(TreeScope.Descendants,HistoryFilter);
-   if(list!=null&&Matches(list,wanted).Count>1)return Duplicate;
-   return Confirm(doc,wanted)?null:"Chat switch not confirmed";
+   int count=list==null?0:Matches(list,wanted).Count;
+   if(count>1)return Duplicate;
+   return count==1||invokedUnique?null:"Already open by title";
  }
  public const string Protected="Keep current pane";
  // Never archive text or send keys. The automatic path only needs an empty
  // composer check. Avoid treating an unavailable editor as an empty one.
+ static bool EmptySnapshot(string text,bool attachment){
+   return !attachment&&text!=null&&text.Length<32&&String.IsNullOrWhiteSpace(text);
+ }
+ static readonly Condition ButtonType=new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button);
+ static readonly Condition VisibleButton=new AndCondition(ButtonType,
+   new PropertyCondition(AutomationElement.IsOffscreenProperty,false));
+ static readonly Condition SignedOutButtons=new AndCondition(VisibleButton,
+   Names("Sign in","Log in","Log in with ChatGPT","Continue with ChatGPT","登录","登入","使用 ChatGPT 登录","使用 ChatGPT 登入"));
+ static readonly Condition PendingControls=new AndCondition(VisibleButton,
+   Names("Allow once","Approve once","Allow for this session","Approve for this session","Approve","Deny","Reject","Allow","Decline",
+         "允许一次","允许本次","仅允许一次","批准","拒绝","允许","本次会话允许","允許一次","僅允許一次","核准","拒絕","允許",
+         "Submit answers","Submit answer","Answer questions","Submit response","Next question","Skip question","Submit review",
+         "提交回答","提交答案","回答问题","下一个问题","下一题","跳过问题","提交回覆","回答問題","下一題","略過問題"));
+ static readonly Condition PanelButtons=new AndCondition(VisibleButton,new PropertyCondition(AutomationElement.IsEnabledProperty,true));
+ static string[] ReadActions(AutomationElement doc){
+   var items=new List<string>();
+   var cache=new CacheRequest{TreeScope=TreeScope.Element,AutomationElementMode=AutomationElementMode.None};
+   cache.Add(AutomationElement.NameProperty);cache.Add(AutomationElement.ClassNameProperty);
+   cache.Add(AutomationElement.IsEnabledProperty);
+   // Only accept actionable prompts inside a composer, dialog or approval card.
+   // A transcript, sidebar title or browser panel can contain the same words.
+   foreach(AutomationElement b in doc.FindAll(TreeScope.Descendants,PendingControls)){
+     if(!b.Current.IsEnabled||IsPrimary(b.Current.ClassName))continue;
+     var node=b;
+     for(int i=0;i<8&&node!=null;i++,node=TreeWalker.RawViewWalker.GetParent(node)){
+       var m=node.Current;
+       if(m.ControlType==ControlType.Document||m.ControlType==ControlType.ListItem)break;
+       if(m.ControlType==ControlType.Window||System.Text.RegularExpressions.Regex.IsMatch(
+          m.ClassName??"","composer|approval|user-input|userinput|question|permission-request|dialog|request-card",
+          System.Text.RegularExpressions.RegexOptions.IgnoreCase)){
+         items.Add(b.Current.Name);break;
+       }
+     }
+   }
+   AutomationElement edit=null;
+   foreach(AutomationElement e in doc.FindAll(TreeScope.Descendants,EditorFilter)){
+     if(e.Current.IsOffscreen||!(e.Current.ClassName??"").Split(' ').Contains("ProseMirror"))continue;
+     if(edit!=null)return items.ToArray();
+     edit=e;
+   }
+   if(edit==null)return items.ToArray();
+   var body=TreeWalker.RawViewWalker.GetParent(edit);
+   if(body==null)return items.ToArray();
+   using(cache.Activate()){
+     foreach(AutomationElement b in body.FindAll(TreeScope.Descendants,PanelButtons)){
+       string cls=b.Cached.ClassName??"";
+       if(cls.Contains("size-token-button-composer")||cls.Contains("h-token-button-composer"))
+         items.Add(b.Cached.Name);
+     }
+   }
+   return items.ToArray();
+ }
+ static bool HasAttachment(AutomationElement edit){
+   var parent=TreeWalker.RawViewWalker.GetParent(edit);
+   if(parent==null)return true;
+   var area=TreeWalker.RawViewWalker.GetParent(parent)??parent;
+   for(int depth=0;depth<4;depth++){
+     var up=TreeWalker.RawViewWalker.GetParent(area);
+     if(up==null||up.Current.ControlType==ControlType.Document)break;
+     if(up.Current.BoundingRectangle.Height>Math.Max(420,parent.Current.BoundingRectangle.Height*3.5))break;
+     area=up;
+     if((area.Current.ClassName??"").Contains("ComposerChrome"))break;
+   }
+   var cache=new CacheRequest{TreeScope=TreeScope.Element,AutomationElementMode=AutomationElementMode.None};
+   cache.Add(AutomationElement.NameProperty);cache.Add(AutomationElement.ClassNameProperty);
+   using(cache.Activate()){
+     foreach(AutomationElement e in area.FindAll(TreeScope.Descendants,VisibleButton)){
+       var name=e.Cached.Name??"";
+       string cls=e.Cached.ClassName??"";
+       if(System.Text.RegularExpressions.Regex.IsMatch(name,@"^(Remove|Delete attachment|Cancel upload|Uploading|Detach|Remove file|Clear context|移除|删除附件|刪除附件|取消上傳|取消上传|正在上传|正在上傳|分离附件)",System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+          ||cls.Contains("attachment")||cls.Contains("file-chip")||cls.Contains("pending-upload"))return true;
+     }
+   }
+   return false;
+ }
  static bool EmptyEditor(AutomationElement doc){
    if(doc==null)return false;
    bool seen=false;
@@ -230,7 +315,7 @@ public sealed class ChatReader {
      object value;
      if(seen||!e.TryGetCurrentPattern(TextPattern.Pattern,out value))return false;
      var range=((TextPattern)value).DocumentRange;
-     if(!String.IsNullOrWhiteSpace(range.GetText(32))||range.GetChildren().Length>0)return false;
+     if(!EmptySnapshot(range.GetText(32),range.GetChildren().Length>0||HasAttachment(e)))return false;
      seen=true;
    }
    return seen;
@@ -280,6 +365,7 @@ public sealed class ChatReader {
      var doc=Document(h);
      if(doc==null)return "Chat view unavailable";
      if(doc.Current.Name==wanted)return Verify(doc,wanted);
+     string startingTitle=doc.Current.Name;
      var show=Toggle(doc,"Show sidebar");
      if(show!=null&&valid()){
        ((ExpandCollapsePattern)show.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
@@ -327,10 +413,13 @@ public sealed class ChatReader {
          if(hits.Count>1)return Duplicate;
          if(hits.Count==0)continue;
          var row=hits[0];
+         NavigationList.Snapshot=ReadNames(history);
          object pattern;
          if(!InView(row,history)||!row.Current.IsEnabled||!row.TryGetCurrentPattern(InvokePattern.Pattern,out pattern))continue;
          if(!valid()||RowTitle(row.Current.Name)!=wanted)continue;
+         if(doc.Current.Name!=startingTitle||doc.FindFirst(TreeScope.Descendants,SignedOutButtons)!=null)return Protected;
          if(beforeInvoke!=null&&!beforeInvoke())return Protected;
+         if(!valid()||RowTitle(row.Current.Name)!=wanted||!InView(row,history))continue;
          ((InvokePattern)pattern).Invoke();
          invoked=true;break;
        }catch(ElementNotAvailableException){}catch(System.Runtime.InteropServices.COMException){}
@@ -346,7 +435,7 @@ public sealed class ChatReader {
          if(!valid())return "Window changed";
          doc=Document(h);
          if(!Confirm(doc,wanted))continue;
-         string result=Verify(doc,wanted);
+         string result=Verify(doc,wanted,true);
          confirmed=result==null;return result;
        }catch(ElementNotAvailableException){}
      }
@@ -372,7 +461,7 @@ public sealed class ChatReader {
        try{return !app.HasExited&&AutomationElement.FromHandle(hwnd).Current.ProcessId==pid;}
        catch(Exception){return false;}
      };
-     try{return Switch(hwnd,wanted,valid);}
+     try{var r=Switch(hwnd,wanted,valid);return r=="Already open by title"?null:r;}
      finally{
        if(closeSidebar&&valid())try{
          var hide=Toggle(Document(hwnd),"Hide sidebar");
@@ -402,15 +491,46 @@ public sealed class ChatReader {
      return titles.Distinct().ToArray();
    }
  }
+ public static string[] CaptureNames(IntPtr h,Func<bool> valid){
+   bool opened=false;
+   try{
+     var d=Document(h);
+     if(d==null||!valid())return null;
+     var show=Toggle(d,"Show sidebar");
+     if(show!=null&&!show.Current.IsOffscreen&&valid()){
+       ((ExpandCollapsePattern)show.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
+       opened=true;
+     }
+     for(int i=0;i<15&&valid();i++){
+       System.Threading.Thread.Sleep(165);
+       d=Document(h);if(d==null)continue;
+       var list=d.FindFirst(TreeScope.Descendants,HistoryFilter);if(list==null)continue;
+       var titles=ReadNames(list);
+       if(titles.Length!=0||i>=10)return titles;
+     }
+   }catch(Exception){}
+   finally{
+     if(opened&&valid())try{
+       var hide=Toggle(Document(h),"Hide sidebar");
+       if(hide!=null)((ExpandCollapsePattern)hide.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
+     }catch(Exception){}
+   }
+   return null;
+ }
  public void Read(IntPtr window){
-   Title=null;History=null;IsNewChat=false;
+   Title=null;History=null;IsNewChat=false;SignedOut=false;Signals=null;
    try{
      if(document==null)document=AutomationElement.FromHandle(window).FindFirst(TreeScope.Descendants,DocumentFilter);
      if(document==null)return;
      Title=document.Current.Name;
      IsNewChat=HasNewComposer(document);
-     if(Title!=verifiedTitle&&IsTitle(Title))
-       verifiedTitle=document.FindFirst(TreeScope.Descendants,ToolbarFilter)!=null?Title:null;
+     verifiedTitle=IsTitle(Title)&&document.FindFirst(TreeScope.Descendants,ToolbarFilter)!=null?Title:null;
+     if(!IsChat&&!IsNewChat){
+       SignedOut=document.FindFirst(TreeScope.Descendants,SignedOutButtons)!=null;
+       if(SignedOut){document=null;toggle=null;Title=null;return;}
+     }
+     Signals=ReadActions(document);
+     if(document.Current.Name!=Title){Title=null;Signals=null;IsNewChat=false;return;}
      if(toggle==null)toggle=document.FindFirst(TreeScope.Descendants,SidebarFilter);
      if(toggle==null||!Hide.Contains(toggle.Current.Name)){nextRead=0;return;}
      long now=Stopwatch.GetTimestamp();
@@ -418,8 +538,8 @@ public sealed class ChatReader {
      var history=document.FindFirst(TreeScope.Descendants,HistoryFilter);
      if(history==null)return;
      History=ReadNames(history);
-     nextRead=now+Stopwatch.Frequency*4;previous=Title;
-   }catch(Exception){document=null;toggle=null;nextRead=0;verifiedTitle=null;}
+     nextRead=now+Stopwatch.Frequency*3;previous=Title;
+   }catch(Exception){document=null;toggle=null;nextRead=0;verifiedTitle=null;Title=null;Signals=null;IsNewChat=false;}
  }
 }
 class MatrixCombo:ComboBox {
@@ -455,6 +575,7 @@ class MatrixCombo:ComboBox {
 }
 sealed class PaneMenu:MatrixCombo {
  public bool Busy;
+ public bool CanRefresh;
  public Action<string> Choose;
  public Action<string> ResumeLast;
  public PaneMenu(){IntegralHeight=false;}
@@ -478,6 +599,113 @@ sealed class PaneMenu:MatrixCombo {
 class Columns:Form {
  static int lang;
  static string L(string en,string cn,string tw){return lang==1?cn:lang==2?tw:en;}
+ enum Live {Unknown,Ready,Running,Approval,Input,Ended,Offline,Opening,Restoring,Checking,Attention,Login,Refreshing}
+ static Live ClassifyTask(string[] signals){
+   if(signals==null)return Live.Unknown;
+   var names=new HashSet<string>(signals,StringComparer.OrdinalIgnoreCase);
+   if(names.Overlaps(new[]{"Allow once","Approve once","Allow for this session","Approve for this session","允许一次","仅允许一次","本次会话允许","允許一次","僅允許一次"})||
+     (names.Overlaps(new[]{"Approve","Allow","允许","批准","核准","允許"})&&names.Overlaps(new[]{"Deny","Reject","Decline","拒绝","拒絕"})))return Live.Approval;
+   if(names.Overlaps(new[]{"Submit answers","Submit answer","Answer questions","Submit response","Next question","Skip question","Submit review","提交回答","提交答案","回答问题","下一个问题","下一题","跳过问题","提交回覆","回答問題","下一題","略過問題"}))return Live.Input;
+   if(names.Overlaps(new[]{"Stop","Stop generating","Stop response","Stop turn","Interrupt","停止","停止生成","停止回答","停止回覆","停止回复","中断","中斷"}))return Live.Running;
+   if(names.Overlaps(new[]{"Start voice chat","Start new voice chat","Start voice mode","Send","Send message","Submit","Send prompt","开始语音聊天","开始新的语音聊天","开始语音对话","開始語音聊天","開始新的語音聊天","開始語音對話","发送","发送消息","傳送","送出","提交"}))return Live.Ready;
+   return Live.Unknown;
+ }
+ static string LiveText(Live s){
+   switch(s){
+     case Live.Running:return L("Running","运行中","執行中");
+     case Live.Ready:return L("Ready","就绪","就緒");
+     case Live.Ended:return L("Ready ↑","已就绪 ↑","已就緒 ↑");
+     case Live.Approval:return L("Approval","待授权","待核准");
+     case Live.Input:return L("Needs input","待输入","待輸入");
+     case Live.Offline:return L("Disconnected","已断开","已中斷");
+     case Live.Opening:return L("Opening","开窗中","開啟中");
+     case Live.Restoring:return L("Restoring","恢复中","還原中");
+     case Live.Checking:return L("Checking","核对中","確認中");
+     case Live.Refreshing:return L("Refreshing","刷新中","更新中");
+     case Live.Attention:return L("Check pane","需检查","需檢查");
+     case Live.Login:return L("Sign in","待登录","待登入");
+     default:return L("Unknown","未知","未知");
+   }
+ }
+ static Color LiveColor(Live s){
+   switch(s){
+     case Live.Running:return Color.FromArgb(95,243,158);
+     case Live.Approval:return Color.FromArgb(255,179,95);
+     case Live.Input:return Color.FromArgb(255,223,127);
+     case Live.Ended:return Color.FromArgb(128,255,226);
+     case Live.Ready:return Color.FromArgb(167,201,184);
+     case Live.Offline:case Live.Attention:case Live.Login:return Color.FromArgb(255,143,135);
+     case Live.Unknown:return Color.FromArgb(147,167,160);
+     default:return Color.FromArgb(135,209,246);
+   }
+ }
+ sealed class TaskCell:Button {
+   public string Number,Label,Chat;
+   public Color Tone;
+   public bool Muted,FocusPane;
+   public TaskCell(){
+     DoubleBuffered=true;FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;
+     Font=new Font("Segoe UI",9);Cursor=Cursors.Hand;UseMnemonic=false;
+     TabStop=true;AccessibleRole=AccessibleRole.PushButton;
+   }
+   protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);Invalidate();}
+   protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);Invalidate();}
+   protected override void OnPaint(PaintEventArgs e){
+     var g=e.Graphics;int w=Width,h=Height;
+     var c=Muted?Color.FromArgb(147,170,157):Tone;
+     if(w<20||h<12||Label==null){g.Clear(Color.FromArgb(9,24,16));return;}
+     bool over=ClientRectangle.Contains(PointToClient(Cursor.Position));
+     g.Clear(over?Color.FromArgb(25,54,37):FocusPane?Color.FromArgb(16,43,30):Color.FromArgb(9,24,16));
+     using(var line=new Pen(Focused?Tone:Color.FromArgb(30,66,45)))g.DrawRectangle(line,0,0,w-1,h-1);
+     int gap=Math.Max(5,h/5),r=Math.Max(6,h/5);
+     g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+     using(var dot=new SolidBrush(c))g.FillEllipse(dot,gap,(h-r)/2,r,r);
+     int x=gap*2+r;
+     var flags=TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix;
+     string text=Number+"  "+Label;
+     int sw=TextRenderer.MeasureText(g,text,Font,Size.Empty,flags).Width;
+     if(sw>w-x-gap)text=Number+" "+Label;
+     TextRenderer.DrawText(g,text,Font,new Rectangle(x,0,Math.Max(1,w-x-gap),h),c,flags|TextFormatFlags.EndEllipsis);
+     x+=sw+gap*2;
+     if(!String.IsNullOrEmpty(Chat)&&w-x>Math.Max(60,h*2)){
+       using(var line=new Pen(Color.FromArgb(50,91,66)))g.DrawLine(line,x-gap,h/4,x-gap,h-h/4);
+       TextRenderer.DrawText(g,Chat,Font,new Rectangle(x,0,w-x-gap,h),Color.FromArgb(166,208,181),flags|TextFormatFlags.EndEllipsis);
+     }
+     if(FocusPane)using(var pen=new Pen(c,2))g.DrawLine(pen,1,h-2,w-2,h-2);
+   }
+ }
+ readonly TaskCell[] taskCells=new TaskCell[3];
+ readonly Live[] states=new Live[3];
+ readonly string[] observedTitles=new string[3];
+ readonly long[] samples=new long[3],endedUntil=new long[3];
+ readonly Stopwatch elapsed=Stopwatch.StartNew();
+ static bool Measured(Live s){return s==Live.Running||s==Live.Ready||s==Live.Approval||s==Live.Input;}
+ void SetLive(int i,Live state,string title=null){
+   long now=elapsed.ElapsedMilliseconds;
+   if(state==Live.Ready&&states[i]==Live.Running&&observedTitles[i]==title&&title!=null&&now-samples[i]<4500)
+     endedUntil[i]=now+5000;
+   if(state!=Live.Ready||observedTitles[i]!=title)endedUntil[i]=0;
+   samples[i]=now;observedTitles[i]=title;states[i]=state;
+   RenderLive(i);
+ }
+ void RenderLive(int i){
+   var cell=taskCells[i];if(cell==null)return;
+   long now=elapsed.ElapsedMilliseconds;Live s=states[i];
+   bool hidden=menus[i]!=null&&!menus[i].Visible&&WindowState!=FormWindowState.Minimized;
+   bool last=hidden&&Measured(s);
+   if(!hidden&&now-samples[i]>5500&&Measured(s))s=Live.Unknown;
+   if(s==Live.Ready&&now<endedUntil[i]&&!hidden)s=Live.Ended;
+   if(opening==i)s=Live.Opening;
+   string label=(last?L("Last ","上次","上次"):"")+LiveText(s);
+   string title=current[i]??(onNewChat[i]?L("New chat","新聊天","新對話"):"");
+   bool focused=views[i]!=IntPtr.Zero&&GetForegroundWindow()==views[i];
+   if(label==cell.Label&&title==cell.Chat&&focused==cell.FocusPane&&hidden==cell.Muted)return;
+   cell.Label=label;cell.Chat=title;cell.Tone=LiveColor(s);cell.Muted=hidden;cell.FocusPane=focused;
+   cell.AccessibleName=L("Pane ","栏位 ","欄位 ")+(i+1)+" · "+label+"  "+title;
+   string tip=cell.AccessibleName+"\n"+(hidden?L("Show pane. Hidden status is the last observation.","点击显示该栏。隐藏时显示上次状态。","按一下顯示此欄。隱藏時顯示上次狀態。"):
+     s==Live.Ended?L("Stop is no longer visible. Check the result.","停止按钮已消失，请检查结果。","停止按鈕已消失，請檢查結果。"):L("Focus this pane","点击定位到该栏","按一下切換至此欄"));
+   hints.SetToolTip(cell,tip);cell.Invalidate();
+ }
  [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr h,int attr,ref int value,int size);
  static void ThemeCaption(Form f){
    if(SystemInformation.HighContrast)return;
@@ -518,10 +746,14 @@ class Columns:Form {
      L("Choose Single, Split or Triple. Drag a divider to resize the panes. Closing Columns detaches the Codex windows and keeps them open.",
        "选择单栏、双栏或三栏，拖动分隔线调整宽度。关闭 Columns 后，原来的 Codex 窗口会独立显示。",
        "選擇單欄、雙欄或三欄，拖曳分隔線調整寬度。關閉 Columns 後，原本的 Codex 視窗會獨立顯示。"));
+   section(L("Task status","任务状态","任務狀態"),
+     L("Click a status to show that pane. Ready ↑ means the input is available again. Hidden panes show the last observation. Check the chat for results or approvals.",
+       "点击状态可定位到该栏。「已就绪 ↑」表示输入区恢复可用。隐藏栏显示上次状态。任务结果和授权请求请在会话内确认。",
+       "按一下狀態可切換至該欄。「已就緒 ↑」表示輸入區恢復可用。隱藏欄顯示上次狀態。請在對話內確認結果及授權要求。"));
    section(L("Switch chats","切换会话","切換對話"),
-     L("Pick a title above a pane or choose ＋ New chat. The title follows changes in the Codex sidebar. For duplicate titles, use the sidebar.",
-       "在每栏上方选择会话或「＋ 新聊天」。从 Codex 侧栏切换时，顶部标题也会更新。遇到同名会话，请从侧栏选择。",
-       "在每欄上方選取對話或「＋ 新對話」。從 Codex 側邊欄切換時，上方標題也會更新。同名對話請從側邊欄選取。"));
+     L("Pick a title or ＋ New chat. Use Refresh from sidebar to reload expanded groups. For duplicate titles, choose the chat in the sidebar.",
+       "选择标题或「＋ 新聊天」。点「从侧栏刷新」重新读取已展开的分组。遇到同名会话，请从侧栏选择。",
+       "選取標題或「＋ 新對話」。按「從側邊欄重新整理」讀取已展開的群組。同名對話請從側邊欄選取。"));
    section(L("Save a workspace","保存工作区","儲存工作區"),
      L("Type a name in the workspace box and click Save. Select a name and click Load to restore its layout and chats. Delete removes only that saved layout and its chat references.",
        "在工作区框输入名称后点「保存」。选中名称后点「还原」，即可恢复布局和会话。「删除」只移除工作区记录，会话仍保留。",
@@ -542,10 +774,11 @@ class Columns:Form {
    page.ClientSize=new Size(width,Math.Min(close.Bottom+pad,area.Height-4*pad));
    return page;
  }
- enum Result { None, Checking, Confirmed, Missing, Duplicate, Detached, Reconnected, Unconfirmed, Changed, Kept }
+ enum Result { None, Checking, Confirmed, Missing, Duplicate, Detached, Reconnected, Unconfirmed, Changed, Kept, Existing }
  static Result Outcome(string error,bool attached){
    if(!attached||error=="Window changed")return Result.Detached;
    if(error==null)return Result.Confirmed;
+   if(error=="Already open by title")return Result.Existing;
    if(error==ChatReader.Missing)return Result.Missing;
    if(error==ChatReader.Duplicate)return Result.Duplicate;
    if(error==ChatReader.Protected)return Result.Kept;
@@ -555,6 +788,7 @@ class Columns:Form {
    switch(state){
      case Result.Checking:return L("Checking…","正在核对…","正在確認…");
      case Result.Confirmed:return L("Title confirmed","标题已确认","標題已確認");
+     case Result.Existing:return L("Already open · title only","已打开，仅标题匹配","已開啟，僅標題相符");
      case Result.Duplicate:return L("Duplicate title · choose in sidebar","同名，请从侧栏选择","同名，請從側邊欄選取");
      case Result.Missing:return L("Chat not found in sidebar","侧栏中未找到会话","側邊欄中找不到對話");
      case Result.Detached:return L("Disconnected · reopen this pane","窗口断开，请先补开","視窗已中斷，請先重新開啟");
@@ -655,7 +889,7 @@ class Columns:Form {
  }
  string lastSaved,pending;
  void Checkpoint(string path,int count,SplitContainer a,SplitContainer b,bool flush){
-   if(WindowState==FormWindowState.Minimized||(!flush&&menus.Any(x=>x!=null&&x.Busy)))return;
+   if(signedOut||WindowState==FormWindowState.Minimized||(!flush&&menus.Any(x=>x!=null&&x.Busy)))return;
    var item=Snapshot(count,a,b);
    if(item==null)return;
    string data=item.Pack();
@@ -693,10 +927,10 @@ class Columns:Form {
    catch(Exception){return null;}
  }
  [DllImport("user32.dll")] static extern IntPtr SetWindowLongPtr(IntPtr h,int n,IntPtr v);
- [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h,int m,IntPtr w,IntPtr l);
+ [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l);
  static Icon mainIcon=new Icon("MatrixColumns.ico",32,32);
  static Icon smallIcon=new Icon("MatrixColumns.ico",16,16);
- static void Brand(IntPtr h){SendMessage(h,128,IntPtr.Zero,smallIcon.Handle);SendMessage(h,128,new IntPtr(1),mainIcon.Handle);}
+ static void Brand(IntPtr h){PostMessage(h,128,IntPtr.Zero,smallIcon.Handle);PostMessage(h,128,new IntPtr(1),mainIcon.Handle);}
  bool closing;
  Action restore=delegate{};
  SplitContainer Split(Control p){
@@ -710,17 +944,25 @@ class Columns:Form {
  readonly PaneMenu[] menus=new PaneMenu[3];
  readonly string[] current=new string[3];
  readonly bool[] onNewChat=new bool[3];
- string[] names=File.Exists("names.txt")?File.ReadAllLines("names.txt").Where(ChatReader.IsTitle).Distinct().ToArray():new string[0];
+ // Only retain titles seen in the current UI. A saved workspace is a separate intent.
+ string[] names=new string[0];
  int generation;
+ long lastList,requestNumber,appliedList;
+ readonly Action[] resetPane=new Action[3];
+ bool signedOut;
  void RefreshMenus(){
+   if(names.Length>0&&elapsed.ElapsedMilliseconds-lastList>=900000)names=new string[0];
    var options=names.Concat(current.Where(ChatReader.IsTitle)).Distinct().ToArray();
    var command=L("＋ New chat","＋ 新聊天","＋ 新對話");
+   string refresh=L("↻  Refresh from sidebar","↻  从侧栏刷新","↻  從側邊欄重新整理");
    for(int i=0;i<menus.Length;i++){
      var box=menus[i];
      if(box==null||!box.Enabled||box.DroppedDown||box.Busy)continue;
-     if(box.Items.Count==0||!Equals(box.Items[0],command)||!box.Items.Cast<string>().Skip(1).SequenceEqual(options)){
+     int count=options.Length+1+(box.CanRefresh?1:0);
+     if(box.Items.Count!=count||!Equals(box.Items[0],command)||!box.Items.Cast<string>().Skip(1).Take(options.Length).SequenceEqual(options)||
+       (box.CanRefresh&&!Equals(box.Items[count-1],refresh))){
        box.BeginUpdate();
-       try{box.Items.Clear();box.Items.Add(command);box.Items.AddRange(options);}
+       try{box.Items.Clear();box.Items.Add(command);box.Items.AddRange(options);if(box.CanRefresh)box.Items.Add(refresh);}
        finally{box.EndUpdate();}
      }
      int selected=Array.IndexOf(options,current[i]);
@@ -730,13 +972,32 @@ class Columns:Form {
    }
  }
  void MergeHistory(string[] history){
-   if(history==null||history.Length==0)return;
-   // Preserve chats in sections that are currently collapsed.
-   var merged=history.Concat(names).Distinct().ToArray();
-   if(merged.Length==names.Length)return;
-   names=merged;
-   try{File.WriteAllLines("names.txt",names,System.Text.Encoding.UTF8);}
-   catch(IOException){}catch(UnauthorizedAccessException){}
+   if(history==null||signedOut)return;
+   names=history.Where(ChatReader.IsTitle).Distinct().ToArray();
+   lastList=elapsed.ElapsedMilliseconds;
+ }
+ void AcceptHistory(long ticket,string[] history){
+   if(ticket<=appliedList||history==null)return;
+   appliedList=ticket;MergeHistory(history);
+ }
+ void ResetDesktop(bool login){
+   generation++;names=new string[0];appliedList=requestNumber;
+   probeVersion++;probing=false;
+   signedOut=login;workspace=null;pending=null;
+   if(login){
+     Array.Clear(remembered,0,remembered.Length);
+     Array.Clear(needsResume,0,needsResume.Length);
+     loginSource=IntPtr.Zero;
+   }
+   for(int i=0;i<3;i++){
+     current[i]=null;onNewChat[i]=false;newReads[i]=0;keeping[i]=false;failedAt[i]=null;
+     if(resetPane[i]!=null)resetPane[i]();
+     var box=menus[i];
+     if(box!=null){if(box.DroppedDown)box.DroppedDown=false;box.Busy=false;box.UseWaitCursor=false;box.Items.Clear();}
+     results[i].Set(Result.None,null);
+     SetLive(i,login?Live.Login:Live.Offline);
+   }
+   RefreshMenus();
  }
  // A single request at a time prevents two empty panes claiming the same new window.
  volatile int opening=-1;
@@ -747,8 +1008,10 @@ class Columns:Form {
  // Only reconstitute the whole workspace when ALL previous windows are gone.
  // A user closing one pane still has the ordinary per-pane reopen button.
  string desktopPath;
+ IntPtr loginSource;
  bool recovering,probing;
- int replacementPid,epoch;
+ int replacementPid,epoch,probeVersion;
+ long probeStarted;
  IntPtr primaryWindow;
  readonly bool[] needsResume=new bool[3];
  readonly int[] openAttempts=new int[3];
@@ -757,7 +1020,21 @@ class Columns:Form {
  long nextProbe,nextOpen;
  int probeCursor;
  bool Attached(IntPtr h){return h!=IntPtr.Zero&&GetParent(h)==Handle&&Valid(h);}
+ static bool SameDesktop(string original,string currentPath){
+   if(String.IsNullOrEmpty(original)||String.IsNullOrEmpty(currentPath))return false;
+   if(String.Equals(original,currentPath,StringComparison.OrdinalIgnoreCase))return true;
+   // Only the four-part Store version is permitted to change.
+   const string package=@"(?i)^(?<root>[A-Z]:\\(?:Program Files\\)?WindowsApps\\OpenAI\.Codex_)\d+\.\d+\.\d+\.\d+_x64__2p2nqsd0c76g0\\app\\ChatGPT\.exe$";
+   var old=System.Text.RegularExpressions.Regex.Match(original,package);
+   var next=System.Text.RegularExpressions.Regex.Match(currentPath,package);
+   return old.Success&&next.Success&&String.Equals(old.Groups["root"].Value,next.Groups["root"].Value,StringComparison.OrdinalIgnoreCase);
+ }
+ bool AnyVisibleAttached(){
+   for(int i=0;i<3;i++)if(menus[i]!=null&&menus[i].Visible&&Attached(views[i]))return true;
+   return false;
+ }
  void BeginRecovery(){
+   ResetDesktop(false);
    recovering=true;replacementPid=0;primaryWindow=IntPtr.Zero;epoch++;sequence++;opening=-1;invoked=false;
    probing=false;probeCursor=0;nextProbe=nextOpen=0;
    Array.Clear(pendingWindow,0,3);Array.Clear(openAttempts,0,3);
@@ -768,13 +1045,16 @@ class Columns:Form {
    if(h==IntPtr.Zero||!IsWindowVisible(h)||GetParent(h)!=IntPtr.Zero||views.Contains(h))return false;
    int id=OwnerPid(h);
    return id!=0&&(replacementPid==0||id==replacementPid)&&Valid(h)&&desktopPath!=null&&
-     String.Equals(ProcessPath(id),desktopPath,StringComparison.OrdinalIgnoreCase);
+     SameDesktop(desktopPath,ProcessPath(id));
  }
  // Do not take login windows. A normal chat toolbar or a new-chat editor
  // must be present. UIA can block while Electron starts, so probe off-thread.
  void ScanForDesktop(){
-   if(probing||pendingWindow.Any(x=>x!=IntPtr.Zero)||closing||WindowState==FormWindowState.Minimized)return;
    long now=recoveryClock.ElapsedMilliseconds;
+   if(probing&&now-probeStarted>10000){
+     probeVersion++;probing=false;nextProbe=now+1500;
+   }
+   if(probing||pendingWindow.Any(x=>x!=IntPtr.Zero)||closing||WindowState==FormWindowState.Minimized)return;
    if(now<nextProbe)return;
    nextProbe=now+700;
    var available=AppWindows(replacementPid).Where(Eligible).ToArray();
@@ -789,14 +1069,24 @@ class Columns:Form {
      }
    }
    var candidate=available[probeCursor++%available.Length];
-   int id=OwnerPid(candidate),round=epoch;
-   probing=true;
+   int id=OwnerPid(candidate),round=epoch,session=generation,probe=++probeVersion;
+   long ticket=++requestNumber;
+   probing=true;probeStarted=now;
    System.Threading.ThreadPool.QueueUserWorkItem(delegate(object ignored){
      var info=new ChatReader();info.Read(candidate);
      try{BeginInvoke((Action)delegate{
-       if(round!=epoch)return;
+       if(round!=epoch||probe!=probeVersion||session!=generation)return;
        probing=false;
-       if(closing||!recovering||(!info.IsChat&&!info.IsNewChat)||!Eligible(candidate)||OwnerPid(candidate)!=id)return;
+       if(closing||!recovering||!Eligible(candidate)||OwnerPid(candidate)!=id)return;
+       if(info.SignedOut){
+         if(!signedOut&&!AnyVisibleAttached()){
+           ResetDesktop(true);loginSource=candidate;
+           for(int j=0;j<3;j++)needsResume[j]=true;
+         }
+         return;
+       }
+       if(!info.IsChat&&!info.IsNewChat)return;
+       if(signedOut)ResetDesktop(false);
        int slot=-1;
        string title=info.IsChat?info.Title:"";
        for(int n=0;n<3;n++){
@@ -807,22 +1097,25 @@ class Columns:Form {
        if(slot<0)return;
        if(opening>=0&&needsResume[opening])slot=opening;
        if(replacementPid==0)primaryWindow=candidate;
+       if(info.History!=null)AcceptHistory(ticket,info.History);
        replacementPid=id;pendingWindow[slot]=candidate;
        nextOpen=recoveryClock.ElapsedMilliseconds+1250;
      });}catch(InvalidOperationException){}
    });
  }
  void RestoreWhenReady(){
-   if(!recovering||closing||probing||opening>=0)return;
-   for(int i=0;i<3;i++)if(menus[i].Visible&&!Attached(views[i]))return;
-   recovering=false;
-   Text="Codex Columns";
+   if(closing||WindowState==FormWindowState.Minimized)return;
+   bool waiting=false;
    for(int i=0;i<3;i++){
-     if(!needsResume[i]||!Attached(views[i]))continue;
+     var menu=menus[i];
+     if(menu==null||!menu.Visible)continue;
+     if(!Attached(views[i])){waiting=true;continue;}
+     if(!needsResume[i]||!menu.Enabled||menu.Busy)continue;
      needsResume[i]=false;
-     if(remembered[i]!=null)menus[i].ResumeLast(remembered[i]);
+     if(remembered[i]!=null)menu.ResumeLast(remembered[i]);
      else results[i].Set(Result.None,null);
    }
+   if(recovering&&!waiting){recovering=false;Text="Codex Columns";}
  }
  IEnumerable<IntPtr> AppWindows(int pid){
    IntPtr cand=IntPtr.Zero;
@@ -851,12 +1144,17 @@ class Columns:Form {
  if(h!=IntPtr.Zero&&(!Valid(h)||GetParent(h)!=IntPtr.Zero))throw new Exception("Window unavailable");
  var panel=new Panel{Dock=DockStyle.Fill,BackColor=Color.Black};
  var box=new PaneMenu{Dock=DockStyle.Top,Font=new Font("Segoe UI",11),DropDownStyle=ComboBoxStyle.DropDownList,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(11,27,17),ForeColor=Color.LightGreen,AccessibleName="Chat "+(index+1)};
+ box.CanRefresh=true;
  menus[index]=box;RefreshMenus();
  var reader=new ChatReader();
  bool reading=false;
- int ticks=0,version=0,pid;
+ int ticks=0,version=0,pid,pollVersion=0,visibility=0;
+ bool automaticRequest=false;
  var result=results[index];
  bool resumeRetry=false;
+ resetPane[index]=delegate{
+   version++;pollVersion++;reading=false;reader=new ChatReader();resumeRetry=false;automaticRequest=false;
+ };
  var strip=new Panel{Dock=DockStyle.Top,Height=32,BackColor=Color.FromArgb(12,30,23),Visible=false};
  var message=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true,UseMnemonic=false,Padding=new Padding(8,0,2,0),Font=new Font("Segoe UI",9)};
  var again=new Button{Dock=DockStyle.Right,Width=92,FlatStyle=FlatStyle.Flat,ForeColor=Color.LightGreen,Font=message.Font};
@@ -865,7 +1163,7 @@ class Columns:Form {
  strip.Controls.Add(message);strip.Controls.Add(again);strip.Controls.Add(dismiss);
  result.Render=delegate{
    strip.Visible=result.State!=Result.None;
-   message.Text=Caption(result.State)+"   ·   "+result.Target;
+   message.Text=Caption(result.State)+(resumeRetry&&!names.Contains(result.Target)?"":"   ·   "+result.Target);
    hints.SetToolTip(message,message.Text);
    message.ForeColor=result.State==Result.Confirmed?Color.LightGreen:result.State==Result.Checking?Color.WhiteSmoke:Color.Wheat;
    again.Text=L("Retry","重试","重試");again.Visible=result.Retryable;
@@ -881,14 +1179,23 @@ class Columns:Form {
  pid=OwnerPid(h);
  if(desktopPath==null&&pid!=0)desktopPath=ProcessPath(pid);
  Action poll=delegate{
-   if(reading||closing||needsResume[index]||!box.Enabled||box.Busy||box.DroppedDown||!panel.Visible||WindowState==FormWindowState.Minimized)return;
-   IntPtr target=h;int start=version,session=generation;
+   if(reading||closing||needsResume[index]||!box.Enabled||box.Busy||!panel.Visible||WindowState==FormWindowState.Minimized)return;
+   IntPtr target=h;int start=version,session=generation,serial=++pollVersion;
+   long ticket=++requestNumber;
    var source=reader;reading=true;
    System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state){
      source.Read(target);
      try{BeginInvoke((Action)delegate{
+       if(serial!=pollVersion)return;
        reading=false;
-       if(closing||needsResume[index]||target!=h||start!=version||session!=generation||GetParent(h)!=Handle)return;
+       if(closing||needsResume[index]||target!=h||start!=version||session!=generation||GetParent(h)!=Handle||!panel.Visible||!IsWindowVisible(target))return;
+       if(source.SignedOut){if(!signedOut){ResetDesktop(true);loginSource=target;}return;}
+       if(signedOut){
+         if(Attached(loginSource)&&IsWindowVisible(loginSource)&&target!=loginSource)return;
+         if(!source.IsChat&&!source.IsNewChat)return;
+         ResetDesktop(false);return;
+       }
+       SetLive(index,source.IsChat||source.IsNewChat?ClassifyTask(source.Signals):Live.Unknown,source.Title);
        if(source.Title!=null){
          current[index]=source.IsChat?source.Title:null;
          onNewChat[index]=source.IsNewChat;
@@ -898,8 +1205,7 @@ class Columns:Form {
          }
          if(source.IsChat||!ChatReader.IsTitle(source.Title))result.Observe(current[index]);
        }
-       MergeHistory(source.History);
-       if(source.IsChat&&!names.Contains(source.Title))MergeHistory(new[]{source.Title});
+       AcceptHistory(ticket,source.History);
        RefreshMenus();
      });}catch(InvalidOperationException){}
    });
@@ -939,7 +1245,7 @@ class Columns:Form {
    });
  };
  Action<string,bool,bool,bool> navigate=delegate(string wanted,bool restoring,bool startNew,bool automatic){
-   if(closing||box.Busy)return;
+   if(closing||box.Busy||signedOut||!panel.Visible)return;
    if(!automatic)needsResume[index]=false;
    resumeRetry=false;keeping[index]=false;failedAt[index]=null;
    if(!restoring){workspace=null;result.Set(Result.None,null);}
@@ -950,22 +1256,38 @@ class Columns:Form {
    string label=startNew?L("New chat","新聊天","新對話"):wanted;
    if(automatic)result.Set(Result.None,null);
    else if(restoring)result.Set(Result.Checking,wanted);
+   SetLive(index,restoring?Live.Restoring:Live.Checking);
    IntPtr original=h,owner=Handle;
-   int request=++version;
+   int request=++version,requestSession=generation,layoutToken=visibility;
+   automaticRequest=automatic;
+   long navigationTicket=++requestNumber;
    // Disabling a focused WinForms selector hands focus to a different pane.
    // Keep focus here and block only repeated commits in this selector.
    box.Busy=true;box.UseWaitCursor=true;
    System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state){
      Func<bool> valid=delegate{
-       return !closing&&System.Threading.Volatile.Read(ref version)==request&&GetParent(original)==owner;
+       return !closing&&System.Threading.Volatile.Read(ref version)==request&&
+          System.Threading.Volatile.Read(ref generation)==requestSession&&System.Threading.Volatile.Read(ref visibility)==layoutToken&&
+          GetParent(original)==owner&&IsWindowVisible(original);
      };
-     string error=automatic?ChatReader.Resume(original,wanted,valid):
+     NavigationList.Take();
+     string error=restoring?ChatReader.Resume(original,wanted,valid):
         startNew?ChatReader.StartNewChat(original,valid):ChatReader.Switch(original,wanted,valid);
+     var snapshot=NavigationList.Take();
      try{BeginInvoke((Action)delegate{
-       if(closing||original!=h||version!=request)return;
+       if(closing||original!=h||version!=request||requestSession!=generation||layoutToken!=visibility)return;
+       automaticRequest=false;
        box.Busy=false;box.UseWaitCursor=false;
+       if(!panel.Visible){
+         if(automatic)needsResume[index]=true;
+         else if(restoring)result.Set(Result.Unconfirmed,wanted);
+         SetLive(index,Live.Unknown);return;
+       }
        Result outcome=Outcome(error,Valid(original)&&GetParent(original)==owner);
-       if(outcome==Result.Confirmed){
+       if(outcome==Result.Confirmed)AcceptHistory(navigationTicket,snapshot);
+       else if(outcome==Result.Missing&&navigationTicket>appliedList)
+         AcceptHistory(navigationTicket,names.Where(x=>x!=wanted).ToArray());
+       if(outcome==Result.Confirmed||outcome==Result.Existing){
          current[index]=startNew?null:wanted;
          onNewChat[index]=startNew;
          Remember(index,startNew?"":wanted,true);
@@ -977,20 +1299,44 @@ class Columns:Form {
          Text="Codex Columns   |   "+L("Check New chat in pane ","请检查新聊天按钮，栏位 ","請檢查新增對話按鈕，欄位 ")+(index+1);
        }
        if(automatic){
-         if(outcome!=Result.Confirmed){
+         if(outcome!=Result.Confirmed&&outcome!=Result.Existing){
            keeping[index]=true;resumeRetry=true;
            result.Set(outcome,label);
          }
        }else if(!startNew&&(restoring||outcome!=Result.Confirmed))result.Set(outcome,wanted);
+       SetLive(index,outcome==Result.Confirmed||outcome==Result.Existing?Live.Checking:Live.Attention);
        RefreshMenus();poll();
      });}catch(InvalidOperationException){}
    });
  };
  box.Choose=delegate(string wanted){navigate(wanted,true,false,false);};
  box.ResumeLast=delegate(string wanted){navigate(wanted,true,String.IsNullOrEmpty(wanted),true);};
+ Action refreshTitles=delegate{
+   if(closing||box.Busy||!box.Enabled||!Valid(h)||!panel.Visible||GetParent(h)!=Handle)return;
+   IntPtr target=h,owner=Handle;int request=++version,session=generation,layoutToken=visibility;
+   automaticRequest=false;
+   long stamp=++requestNumber;
+   box.Busy=true;box.UseWaitCursor=true;
+   SetLive(index,Live.Refreshing);
+   System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state){
+     Func<bool> valid=delegate{return !closing&&System.Threading.Volatile.Read(ref version)==request&&
+       System.Threading.Volatile.Read(ref generation)==session&&System.Threading.Volatile.Read(ref visibility)==layoutToken&&
+       GetParent(target)==owner&&IsWindowVisible(target);};
+     var list=ChatReader.CaptureNames(target,valid);
+     try{BeginInvoke((Action)delegate{
+       if(closing||target!=h||version!=request||session!=generation||layoutToken!=visibility)return;
+       box.Busy=false;box.UseWaitCursor=false;
+       if(!panel.Visible||GetParent(h)!=owner||!IsWindowVisible(target))return;
+       AcceptHistory(stamp,list);
+       if(list==null)Text=L("Sidebar unavailable","侧栏暂不可用","側邊欄暫時無法使用");
+       RefreshMenus();SetLive(index,Live.Checking);poll();
+     });}catch(InvalidOperationException){}
+   });
+ };
  box.SelectionChangeCommitted+=delegate{
    // Index zero is an action, never a title in names.txt or a saved workspace.
    if(box.SelectedIndex==0)navigate(null,false,true,false);
+   else if(box.CanRefresh&&box.SelectedIndex==box.Items.Count-1)refreshTitles();
    else if(box.SelectedIndex>0)navigate((string)box.SelectedItem,false,false,false);
  };
  Rectangle r=new Rectangle();int style=0,ex=0;
@@ -1016,21 +1362,41 @@ class Columns:Form {
  Action raise=delegate{if(!closing&&panel.Visible&&WindowState!=FormWindowState.Minimized&&GetParent(h)==Handle)SetWindowPos(h,IntPtr.Zero,0,0,0,0,0x213);};
  Activated+=delegate{if(!closing)BeginInvoke(raise);};
  box.DropDownClosed+=delegate{if(!closing)BeginInvoke(raise);};
- panel.Resize+=delegate{size();};panel.VisibleChanged+=delegate{size();};
+ panel.Resize+=delegate{size();};panel.VisibleChanged+=delegate{
+   pollVersion++;reading=false;reader=new ChatReader();size();
+   if(!panel.Visible){
+     visibility++;
+     if(box.Busy){
+       if(automaticRequest)needsResume[index]=true;
+       automaticRequest=false;version++;box.Busy=false;box.UseWaitCursor=false;
+       if(result.State==Result.Checking)result.Set(Result.Unconfirmed,result.Target);
+       SetLive(index,Live.Unknown);
+     }
+     pendingWindow[index]=IntPtr.Zero;
+     if(opening==index){sequence++;opening=-1;invoked=false;nextOpen=recoveryClock.ElapsedMilliseconds+1000;}
+   }else if(!closing&&box.Enabled&&!box.Busy&&Attached(h)){SetLive(index,Live.Checking);poll();}
+ };
  Move+=delegate{size();};Resize+=delegate{size();};
  var timer=new Timer{Interval=300};
  timer.Tick+=delegate{
    if(closing){timer.Stop();return;}
+   RenderLive(index);
+   if(!panel.Visible&&WindowState!=FormWindowState.Minimized){
+     pendingWindow[index]=IntPtr.Zero;
+     if(opening==index){sequence++;opening=-1;invoked=false;nextOpen=recoveryClock.ElapsedMilliseconds+1000;}
+   }
    if(!Valid(h)||GetParent(h)!=Handle||OwnerPid(h)!=pid){
-     if(!views.Any(Attached)&&(!recovering||(replacementPid!=0&&!AppWindows(replacementPid).Any())))
+     if(panel.Visible&&WindowState!=FormWindowState.Minimized&&!AnyVisibleAttached()&&(!recovering||(replacementPid!=0&&!AppWindows(replacementPid).Any())))
        BeginRecovery();
      if(box.Enabled){
-       version++;reading=false;box.Busy=false;box.UseWaitCursor=false;
+       version++;pollVersion++;reading=false;box.Busy=false;box.UseWaitCursor=false;
        result.Set(Result.Detached,result.Target??current[index]);current[index]=null;onNewChat[index]=false;
      }
      box.Enabled=false;box.SelectedIndex=-1;
      views[index]=IntPtr.Zero;
+     if(states[index]!=Live.Offline)SetLive(index,Live.Offline);
      if(recovering)needsResume[index]=true;
+     if(!panel.Visible||WindowState==FormWindowState.Minimized)return;
      if(needsResume[index]&&!recovering&&panel.Visible){
        recovering=true;nextOpen=recoveryClock.ElapsedMilliseconds+1000;
      }
@@ -1049,6 +1415,7 @@ class Columns:Form {
        reopen.Text=opening==index?L("Opening...","正在打开…","正在開啟…"):!ready?L("Open Codex first","先打开 Codex","先開啟 Codex"):retry?L("Retry opening window","重试打开窗口","重試開啟視窗"):L("Open new window","打开新窗口","開啟新視窗");
        reopen.Enabled=opening<0&&ready;reopen.Visible=true;center();
        if(recovering&&ready&&opening<0&&!probing&&openAttempts[index]<3&&
+          !Enumerable.Range(0,index).Any(j=>menus[j]!=null&&menus[j].Visible&&needsResume[j]&&openAttempts[j]<3&&!Attached(views[j]))&&
           !pendingWindow.Any(x=>x!=IntPtr.Zero)&&recoveryClock.ElapsedMilliseconds>=nextOpen&&
           WindowState!=FormWindowState.Minimized&&!AppWindows(replacementPid).Any(Eligible)){
          openAttempts[index]++;
@@ -1057,7 +1424,8 @@ class Columns:Form {
        }
        Text="Codex Columns   |   "+L("Waiting for Codex windows","正在等待 Codex 窗口","正在等待 Codex 視窗");return;
      }
-     h=next;pid=OwnerPid(h);views[index]=h;reader=new ChatReader();version++;generation++;
+     h=next;pid=OwnerPid(h);views[index]=h;reader=new ChatReader();version++;pollVersion++;reading=false;
+     SetLive(index,Live.Checking);
      ShowWindow(h,9);
      box.Busy=false;box.UseWaitCursor=false;
      current[index]=null;onNewChat[index]=false;RefreshMenus();
@@ -1076,7 +1444,7 @@ class Columns:Form {
      else if(result.Target!=null)result.Set(Result.Reconnected,result.Target);
      return;
    }
-   if(recovering)RestoreWhenReady();
+   if(recovering||needsResume[index])RestoreWhenReady();
    if(WindowState==FormWindowState.Minimized)return;
    if(++ticks>=3){ticks=0;poll();}
    Rectangle bounds;GetWindowRect(h,out bounds);var pt=panel.PointToScreen(Point.Empty);
@@ -1092,8 +1460,10 @@ class Columns:Form {
  var f=new Columns{Icon=new Icon("MatrixColumns.ico"),Text="Codex Columns",BackColor=Color.FromArgb(3,6,3),Width=1400,Height=820,WindowState=FormWindowState.Maximized};
  f.HandleCreated+=delegate{ThemeCaption(f);};
  var a=f.Split(f);var b=f.Split(a.Panel2);
- var bar=new FlowLayoutPanel{Dock=DockStyle.Top,BackColor=Color.FromArgb(3,6,3),Height=42,WrapContents=false};
- f.Controls.Add(bar);
+ var header=new Panel{Dock=DockStyle.Top,BackColor=Color.FromArgb(3,6,3),Height=42};
+ var bar=new FlowLayoutPanel{BackColor=header.BackColor,Height=42,WrapContents=false};
+ var tasks=new Panel{BackColor=header.BackColor,AccessibleName="Task status"};
+ header.Controls.Add(bar);header.Controls.Add(tasks);f.Controls.Add(header);
  var buttons=new Button[3];
  bool test=Array.IndexOf(Environment.GetCommandLineArgs(),"--check")>=0;
  string config=test?"test-layout.txt":"layout.txt";
@@ -1134,6 +1504,40 @@ class Columns:Form {
  help.Click+=delegate{using(var guide=Guide(f.Icon))guide.ShowDialog(f);};
  f.HelpRequested+=delegate(object sender,HelpEventArgs e){e.Handled=true;help.PerformClick();};
  var actions=buttons.Concat(new[]{save,load,remove,help}).ToArray();
+ for(int i=0;i<3;i++){
+   int ix=i;
+   var cell=f.taskCells[ix]=new TaskCell{Number=(ix+1).ToString()};
+   tasks.Controls.Add(cell);
+   cell.Click+=delegate{
+     if(f.closing)return;
+     if(ix>=paneCount)layout(ix+1);
+     var target=f.views[ix];
+     if(f.Attached(target)&&f.menus[ix].Visible){
+       if(IsIconic(target))ShowWindow(target,4);
+       SetForegroundWindow(target);
+     }else if(f.menus[ix]!=null&&f.menus[ix].CanFocus)f.menus[ix].Focus();
+   };
+   f.SetLive(ix,Live.Unknown);
+ }
+ int toolHeight=42,toolWidth=960;
+ Action placeHeader=delegate{
+   int w=header.ClientSize.Width;if(w<1)return;
+   int gap=6;
+   int min=TextRenderer.MeasureText(L("3  Disconnected","3  上次待授权","3  上次待核准"),f.taskCells[0].Font).Width+toolHeight;
+   bool stack=w-toolWidth<min*3+gap*4;
+   int line=toolHeight+(w<toolWidth?SystemInformation.HorizontalScrollBarHeight:0);
+   bar.SetBounds(0,0,stack?w:toolWidth,line);
+   int offset=stack?0:toolWidth+gap;
+   int sh=stack?Math.Max(30,toolHeight-5):toolHeight;
+   tasks.SetBounds(offset,stack?line:0,Math.Max(1,w-offset),sh);
+   for(int i=0;i<3;i++){
+     int left=i*tasks.Width/3+3, right=(i+1)*tasks.Width/3-3;
+     f.taskCells[i].SetBounds(left,3,Math.Max(1,right-left),sh-6);
+   }
+   int wanted=line+(stack?sh:0);
+   if(header.Height!=wanted)header.Height=wanted;
+ };
+ header.SizeChanged+=delegate{placeHeader();};
  // WinForms wraps labels when fixed pixel widths meet large text or DPI.
  // Measure each localized caption with the actual button font and border.
  Action fitToolbar=delegate{
@@ -1155,8 +1559,10 @@ class Columns:Form {
        int t=3+Math.Max(0,(row-ctl.Height)/2);
        ctl.Margin=new Padding(3,t,3,3);
      }
-     bar.Height=row+6;
+     toolHeight=row+6;
+     toolWidth=bar.Controls.Cast<Control>().Sum(x=>x.Width+x.Margin.Horizontal)+4;
    }finally{bar.ResumeLayout(true);}
+   placeHeader();
  };
  f.Shown+=delegate{fitToolbar();};
  bar.FontChanged+=delegate{fitToolbar();};
@@ -1170,6 +1576,8 @@ class Columns:Form {
    f.hints.SetToolTip(help,L("Quick guide  ·  F1","使用指南  ·  F1","使用指南  ·  F1"));
    f.hints.SetToolTip(select,L("Type a workspace name, then Save","输入工作区名称后保存","輸入工作區名稱後儲存"));
    fitToolbar();
+   tasks.AccessibleName=L("Task status","任务状态","任務狀態");
+   for(int j=0;j<3;j++){f.taskCells[j].Label=null;f.RenderLive(j);}
    select.AccessibleName=L("Workspace name","工作区名称","工作區名稱");
    f.RefreshMenus();
    f.Text="Codex Columns";
@@ -1219,7 +1627,7 @@ class Columns:Form {
    f.Shown+=delegate{
       foreach(int n in new[]{3,1,2,3,2,1,3}){
         buttons[n-1].PerformClick();f.PerformLayout();
-        if(!a.Panel1.Visible||b.Panel1.Visible!=(n>=2)||b.Panel2.Visible!=(n==3)||File.ReadAllText(config)!=n.ToString()||a.Top<bar.Bottom)Environment.Exit(2);
+        if(!a.Panel1.Visible||b.Panel1.Visible!=(n>=2)||b.Panel2.Visible!=(n==3)||File.ReadAllText(config)!=n.ToString()||a.Top<header.Bottom)Environment.Exit(2);
       }
       f.current[1]="工作 | A";select.Text="Left | 1";a.SplitterDistance=420;b.SplitterDistance=505;save.PerformClick();
      int left=a.SplitterDistance,mid=b.SplitterDistance;
