@@ -46,11 +46,19 @@ Columns infers status from the desktop controls. Their labels can vary by app ve
 ## Start in one click
 
 1. Use Windows 11 x64 with the Microsoft Store Codex desktop app, Windows PowerShell 5.1 and the .NET Framework x64 compiler. No administrator privileges or separate .NET SDK are required.
-2. Download **codex-columns-v4.5.1.zip** from the release assets and extract the entire folder. Open **CodexColumns.exe**. The first launch builds the window manager locally. To upgrade, close the previous Columns frame first. You can keep Codex open.
+2. Download **codex-columns-v4.6.0.zip** from the release assets and extract the entire folder. Open **CodexColumns.exe**. The first launch builds the window manager locally. To upgrade, close the previous Columns frame first. You can keep Codex open.
 3. Sign in if prompted and open the Codex chat view. The launcher starts Codex if needed, reuses open windows and brings an existing Columns frame forward. Keep Columns open while the remaining panes load.
 4. Expand the groups you use in the native Codex sidebar. Pick a title above a pane or choose **＋ New chat**. Choose **Refresh from sidebar** at the bottom of the menu after renaming or removing a chat.
 
 Use the language selector at the top of Columns to choose **English**, **简体中文** or **繁體中文** (Traditional Chinese for Taiwan). Click **? Help** or press **F1** with the Columns toolbar focused for a quick guide in the selected language. Close the Columns frame to detach the windows. Quit Codex separately.
+
+## Chat menus and taskbar buttons
+
+The menu follows the order of the expanded groups in your Codex sidebar. The left column shows the category and the right column shows each chat title. The closed selector shows only the title. Categories do not add selectable rows or change keyboard navigation. Open chats outside the visible groups appear under **Open panes**. If Codex provides no category labels, the list stays flat. Duplicate titles still require the native sidebar.
+
+After startup, sign-in or a window reconnect, Columns waits for the chat view and reads titles from expanded sidebar groups. All panes share the result. If needed, one pane briefly opens its sidebar and closes it again. Loading retries are limited. If a title is still missing, expand its group and choose **Refresh from sidebar**. A refresh does not select a chat.
+
+Attached panes share the Columns taskbar button. If Codex gives a pane its own button again, Columns removes the duplicate while it owns that pane. Standalone windows and the notification area icon are unaffected.
 
 ## Resume a session or save a workspace
 
@@ -71,7 +79,7 @@ Columns uses Windows UI Automation to match titles and check the chat toolbar. I
 
 The dark frame works on its own. For animated rain, install [〔↗ Codex Matrix〕](https://github.com/ZhongTianyang0915/codex-matrix) separately. With Codex closed, run `.\CodexColumns.exe --matrix` in PowerShell. A normal launch opens the official app. An already running Codex instance is reused without restarting it or changing its theme.
 
-If you downloaded the automatic source archive, use **Start.cmd** or run **Build.cmd** to build the windowless launcher. Run this offline check from the extracted folder to verify the build, layouts, session handling, languages and launcher decisions without opening chats.
+If you downloaded the automatic source archive, use **Start.cmd** or run **Build.cmd** to build the windowless launcher. Run this offline check from the extracted folder to verify the build, layouts, session handling, languages, grouped chat lists, automatic refresh, taskbar behavior and launcher decisions without opening chats.
 
 ```powershell
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Start.ps1 -Check
@@ -79,7 +87,7 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Start.ps1 -Check
 
 ## Local data
 
-The sidebar menu uses the latest observed list and currently open titles. It clears cached suggestions on a detected sign-out or full disconnection and ignores the old `names.txt` file. Refresh the list if an entry looks stale.
+The sidebar menu uses the latest observed list and currently open titles. It clears cached suggestions on a detected sign-out or full disconnection and ignores the old `names.txt` file. The chat list still responds to sign-in file change notifications when quota checks are off. A notification can also occur when the same account refreshes its sign-in.
 
 The runtime and its data are in `%LOCALAPPDATA%\CodexColumnsPublic`. Session and workspace files still share one Windows profile across Codex accounts. Base64-encoded titles are readable. Columns does not save chat messages, draft content or credentials.
 
@@ -128,11 +136,19 @@ Close Columns before clearing files. You can remove a leftover `names.txt` from 
 ### 一键启动
 
 1. 需要 Windows 11 x64、微软商店版 Codex、Windows PowerShell 5.1 和 .NET Framework 64 位 C# 编译器。无需管理员权限或另装 .NET SDK。
-2. 在发行版附件中下载 **codex-columns-v4.5.1.zip**，完整解压并双击 **CodexColumns.exe**。首次启动会在本机编译分栏程序。升级前先关闭旧版 Columns 外框，可保留 Codex 窗口。
+2. 在发行版附件中下载 **codex-columns-v4.6.0.zip**，完整解压并双击 **CodexColumns.exe**。首次启动会在本机编译分栏程序。升级前先关闭旧版 Columns 外框，可保留 Codex 窗口。
 3. 按提示登录并进入 Codex 聊天界面。启动器会按需打开 Codex、复用已有窗口或将现有分栏置于前台。请等待其余栏位加载。
 4. 在 Codex 侧栏展开常用分组。点击每栏顶部的菜单选择标题或「＋ 新聊天」。会话改名或删除后，可点击菜单底部的「从侧栏刷新」。
 
 在 Columns 顶部的语言菜单中选择 **English**、**简体中文**或**繁體中文**（台湾）。点击工具栏的 **? 帮助**，或在工具栏获得焦点时按 **F1**，即可查看当前语言的快速指南。关闭 Columns 外框后，各 Codex 窗口独立显示。如需退出 Codex，请单独关闭它。
+
+### 会话菜单和任务栏按钮
+
+菜单沿用 Codex 侧栏中已展开分组的顺序。左侧显示分类，右侧显示会话标题。收起后只显示当前会话名。分类不占用额外的选项，键盘选择方式保持不变。没有归入可见分组的当前会话显示在「已打开」下。无法读取分类时保留普通列表。同名会话仍请从原生侧栏选择。
+
+启动、重新登录或窗口重新接入后，Columns 会等待聊天界面就绪，自动读取侧栏中已展开分组的会话标题，所有栏共用这份列表。必要时会短暂打开一栏的侧栏，读取后再收起。自动重试次数有限。如果仍有缺项，请展开对应分组，点击「从侧栏刷新」。刷新列表不会切换会话。
+
+已接入的窗口共用 Columns 的任务栏按钮。如果某一栏重新出现独立的 Codex 按钮，Columns 会在该栏仍由它管理时移除重复按钮。独立窗口和系统托盘图标不受影响。
 
 ### 自动恢复与命名工作区
 
@@ -153,7 +169,7 @@ Close Columns before clearing files. You can remove a leftover `names.txt` from 
 
 深色外框可独立使用。如需字符雨，请单独安装[〔↗ Codex Matrix〕](https://github.com/ZhongTianyang0915/codex-matrix)。Codex 完全退出后，在 PowerShell 中运行 `.\CodexColumns.exe --matrix`。常规入口默认打开官方应用。Codex 已运行时会直接复用，保留现有主题。
 
-下载 GitHub 自动生成的源码包时，可使用 **Start.cmd**，也可用 **Build.cmd** 编译无终端启动器。在解压目录运行以下命令可离线检查编译、布局、会话、语言及启动判断，不会打开聊天。
+下载 GitHub 自动生成的源码包时，可使用 **Start.cmd**，也可用 **Build.cmd** 编译无终端启动器。在解压目录运行以下命令可离线检查编译、布局、会话、语言、分类菜单、自动刷新、任务栏及启动判断，不会打开聊天。
 
 ```powershell
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Start.ps1 -Check
@@ -161,7 +177,7 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Start.ps1 -Check
 
 ### 本机数据
 
-下拉菜单根据最近读取的侧栏列表和当前会话标题生成。检测到退出登录或窗口全部断开时会清除菜单缓存，并忽略旧版 `names.txt`。若条目过期，请使用「从侧栏刷新」。
+下拉菜单根据最近读取的侧栏列表和当前会话标题生成。检测到退出登录或窗口全部断开时会清除菜单缓存，并忽略旧版 `names.txt`。关闭额度查询后，会话列表仍会响应登录文件的变更通知。同一账号刷新登录状态时也可能触发重新读取。
 
 运行文件保存在 `%LOCALAPPDATA%\CodexColumnsPublic`。同一 Windows 用户下的不同 Codex 账号仍共用最近会话和命名工作区。Base64 编码的标题可被读取。Columns 不保存消息正文、草稿内容或登录凭据。
 

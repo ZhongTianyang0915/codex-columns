@@ -48,6 +48,20 @@ try{
         if($LASTEXITCODE){throw 'Quota self-test build failed.'}
         & "$dest\QuotaTests.exe"
         if($LASTEXITCODE){throw 'Quota self-test failed.'}
+        # Build the UI checks with the same host code and references as Columns.
+        foreach($suite in 'AutoListTests','TaskbarTests','CategoryTests'){
+            $testArgs=@('/nologo','/target:exe','/platform:x64','/optimize+','/codepage:65001',
+                "/reference:$wpf\UIAutomationClient.dll","/reference:$wpf\UIAutomationTypes.dll","/reference:$wpf\WindowsBase.dll",
+                '/reference:System.Web.Extensions.dll',"/main:$suite","/out:$dest\$suite.exe",
+                "$PSScriptRoot\Host.cs","$PSScriptRoot\Quota.cs","$PSScriptRoot\QuotaModel.cs","$PSScriptRoot\tests\$suite.cs")
+            & $compiler @testArgs
+            if($LASTEXITCODE){throw "$suite build failed."}
+            Push-Location -LiteralPath $dest
+            try{
+                & "$dest\$suite.exe"
+                if($LASTEXITCODE){throw "$suite failed."}
+            }finally{Pop-Location}
+        }
         & $launch -Check -Directory $dest
         Write-Output 'Passed offline build, layout, language, menu, session and launch checks.'
         return
@@ -57,7 +71,7 @@ try{
     if($owned){$mutex.ReleaseMutex()}
     $mutex.Dispose()
     if($Check){
-        foreach($name in 'Columns.exe','QuotaTests.exe','Host.cs','Quota.cs','QuotaModel.cs','MatrixColumns.ico','test-layout.txt','check-spaces.txt','check-session.txt'){
+        foreach($name in 'Columns.exe','QuotaTests.exe','AutoListTests.exe','TaskbarTests.exe','CategoryTests.exe','Host.cs','Quota.cs','QuotaModel.cs','MatrixColumns.ico','test-layout.txt','check-spaces.txt','check-session.txt'){
             $testFile=Join-Path $dest $name
             if(Test-Path -LiteralPath $testFile){Remove-Item -LiteralPath $testFile -Force -ErrorAction SilentlyContinue}
         }

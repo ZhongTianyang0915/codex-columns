@@ -14,3 +14,7 @@
 !QuotaModel.cs
 !QuotaTests.cs
 !quota-preview.png
+!tests/
+!tests/AutoListTests.cs
+!tests/TaskbarTests.cs
+!tests/CategoryTests.cs

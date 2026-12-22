@@ -394,7 +394,7 @@ partial class Columns
             catch(UnauthorizedAccessException) { return true; }
             catch(IOException) { return true; }
             displayQuota=!displayQuota;
-            WatchQuota(displayQuota);
+            // Keep file notifications for the chat list, even with quota queries off.
             ClearQuota();RefreshQuota();
             return true;
         }
@@ -448,15 +448,16 @@ partial class Columns
     }
     private void RefreshQuota()
     {
-        if(closing||!displayQuota||quotaCaption==null)return;
+        if(closing||quotaCaption==null)return;
         WatchQuota(true);
         long tick=elapsed.ElapsedMilliseconds;
         if(quotaChange!=quotaMonitor.Revision)
         {
             quotaChange=quotaMonitor.Revision;
-            ClearQuota();
+            AccountListChanged();
             quotaStabilize=tick+1800;
         }
+        if(!displayQuota)return;
         int pid=QuotaDesktop();
         if(pid!=quotaPid){ClearQuota();quotaPid=pid;PaintQuota();}
         if(pid==0)return;
