@@ -49,7 +49,7 @@ try{
         & "$dest\QuotaTests.exe"
         if($LASTEXITCODE){throw 'Quota self-test failed.'}
         # Build the UI checks with the same host code and references as Columns.
-        foreach($suite in 'AutoListTests','TaskbarTests','CategoryTests'){
+        foreach($suite in 'AutoListTests','TaskbarTests','CategoryTests','FrameTests'){
             $testArgs=@('/nologo','/target:exe','/platform:x64','/optimize+','/codepage:65001',
                 "/reference:$wpf\UIAutomationClient.dll","/reference:$wpf\UIAutomationTypes.dll","/reference:$wpf\WindowsBase.dll",
                 '/reference:System.Web.Extensions.dll',"/main:$suite","/out:$dest\$suite.exe",
@@ -71,7 +71,7 @@ try{
     if($owned){$mutex.ReleaseMutex()}
     $mutex.Dispose()
     if($Check){
-        foreach($name in 'Columns.exe','QuotaTests.exe','AutoListTests.exe','TaskbarTests.exe','CategoryTests.exe','Host.cs','Quota.cs','QuotaModel.cs','MatrixColumns.ico','test-layout.txt','check-spaces.txt','check-session.txt'){
+        foreach($name in 'Columns.exe','QuotaTests.exe','AutoListTests.exe','TaskbarTests.exe','CategoryTests.exe','FrameTests.exe','Host.cs','Quota.cs','QuotaModel.cs','MatrixColumns.ico','test-layout.txt','check-spaces.txt','check-session.txt'){
             $testFile=Join-Path $dest $name
             if(Test-Path -LiteralPath $testFile){Remove-Item -LiteralPath $testFile -Force -ErrorAction SilentlyContinue}
         }

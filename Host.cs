@@ -1071,18 +1071,19 @@ partial class Columns:Form {
  }
  // Electron can reapply WS_EX_APPWINDOW long after attachment. Only repair
  // the pane we still own, and never hide or activate a live conversation.
- static void SyncTaskbar(IntPtr pane,IntPtr owner,int processId,bool attaching){
-   if(pane==IntPtr.Zero||owner==IntPtr.Zero||processId<=0)return;
+ static bool SyncTaskbar(IntPtr pane,IntPtr owner,int processId,bool attaching){
+   if(pane==IntPtr.Zero||owner==IntPtr.Zero||processId<=0)return false;
+   bool refreshed=false;
    int currentStyle=GetWindowLong(pane,-20);
    bool forced=(currentStyle&WsExAppWindow)!=0;
-   if(!attaching&&!forced)return;
-   if(GetParent(pane)!=owner||OwnerPid(pane)!=processId)return;
+   if(!attaching&&!forced)return false;
+   if(GetParent(pane)!=owner||OwnerPid(pane)!=processId)return false;
    if(forced){
-     if(SetWindowLong(pane,-20,currentStyle&~WsExAppWindow)==0)return;
+     if(SetWindowLong(pane,-20,currentStyle&~WsExAppWindow)==0)return false;
      // Frame changed, no resize, move, activation, z-order or owner change.
-     SetWindowPos(pane,IntPtr.Zero,0,0,0,0,0x237);
+     refreshed=SetWindowPos(pane,IntPtr.Zero,0,0,0,0,0x237);
    }
-   if(!IsWindowVisible(pane)||GetParent(pane)!=owner||OwnerPid(pane)!=processId)return;
+   if(!IsWindowVisible(pane)||GetParent(pane)!=owner||OwnerPid(pane)!=processId)return refreshed;
    ITaskbarList bar=null;
    try{
      var cls=Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11D0-958A-006097C9A090"));
@@ -1092,6 +1093,96 @@ partial class Columns:Form {
        bar.DeleteTab(pane);
    }catch(COMException){}catch(InvalidCastException){}
    finally{if(bar!=null)Marshal.ReleaseComObject(bar);}
+   return refreshed;
+ }
+ // WM_DISPLAYCHANGE / WM_DPICHANGED can arrive in bursts, with intermediate
+ // work areas. The existing pane timer performs the final layout even when no
+ // further Resize event follows the last message.
+ internal sealed class DisplaySettle {
+   long until;
+   public int Revision {get;private set;}
+   public void Change(long now){until=now+450;Revision++;}
+   public bool Ready(long now){return now>=until;}
+   public bool CanArrange(long now,bool minimized){return !minimized&&Ready(now);}
+ }
+ readonly DisplaySettle displaySettle=new DisplaySettle();
+ protected override void WndProc(ref Message m){
+   if(displaySettle!=null&&elapsed!=null&&(m.Msg==0x007e||m.Msg==0x02e0||
+      (m.Msg==0x001a&&m.WParam==new IntPtr(47))))
+     displaySettle.Change(elapsed.ElapsedMilliseconds);
+   base.WndProc(ref m);
+ }
+ [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h,int attr,out int value,int size);
+ internal sealed class PaneFrame {
+   const int NcEnabled=1,NcPolicy=2,Corner=33,Border=34;
+   const int DisableNc=1,UseWindowStyle=0,Square=1,NoBorder=-2;
+   long nextCheck,nextNc;
+   int oldCorner,oldBorder;
+   bool changedCorner,changedBorder,changedNc,originalNc;
+   IntPtr attached,attachedOwner;
+   int attachedPid;
+   public bool Matches(IntPtr h,IntPtr owner,int pid){
+     return attached!=IntPtr.Zero&&h==attached&&owner==attachedOwner&&pid==attachedPid;
+   }
+   static bool Owns(IntPtr h,IntPtr owner,int pid){
+     return h!=IntPtr.Zero&&owner!=IntPtr.Zero&&pid>0&&GetParent(h)==owner&&OwnerPid(h)==pid;
+   }
+   public static int Style(int value){return (value&0x3f30ffff)|unchecked((int)0x80000000);}
+   public static int PositionFlags(bool geometry,bool frameChanged,bool show){
+     if(!geometry&&!frameChanged&&!show)return 0;
+     // NOOWNERZORDER | NOACTIVATE | NOZORDER. FRAMECHANGED only on a style write.
+     return 0x214|(geometry?0:3)|(frameChanged?0x20:0)|(show?0x40:0);
+   }
+   static bool Read(IntPtr h,int attr,out int value){
+     return DwmGetWindowAttribute(h,attr,out value,4)==0;
+   }
+   static bool Write(IntPtr h,int attr,int value){
+     return DwmSetWindowAttribute(h,attr,ref value,4)==0;
+   }
+   static void Apply(IntPtr h,int attr,int desired,ref int saved,ref bool changed){
+     int current;
+     // Leave unsupported or write-only color preferences alone.
+     if(!Read(h,attr,out current)||current==desired)return;
+     if(Write(h,attr,desired)){
+       if(!changed)saved=current;
+       changed=true;
+     }
+   }
+   public bool Repair(IntPtr h,IntPtr owner,int pid,long now,bool force){
+     if((!force&&now<nextCheck)||(attached!=IntPtr.Zero&&!Matches(h,owner,pid))||!Owns(h,owner,pid))return false;
+     int nc;
+     if(attached==IntPtr.Zero){
+       attached=h;attachedOwner=owner;attachedPid=pid;
+       originalNc=Read(h,NcEnabled,out nc)&&nc!=0;
+     }
+     nextCheck=now+900;
+     int current=GetWindowLong(h,-16),desired=Style(current);
+     if(current==0)return false;
+     bool changed=current!=desired&&SetWindowLong(h,-16,desired)!=0;
+     if(!Owns(h,owner,pid))return changed;
+     // The NC policy is write-only. Disable only when rendering is enabled.
+     // Back off on builds that ignore the request, even if the call succeeds.
+     if((force||changed||now>=nextNc)&&Read(h,NcEnabled,out nc)&&nc!=0){
+       nextNc=now+10000;
+       if(Write(h,NcPolicy,DisableNc))changedNc=true;
+     }
+     Apply(h,Corner,Square,ref oldCorner,ref changedCorner);
+     Apply(h,Border,NoBorder,ref oldBorder,ref changedBorder);
+     return changed;
+   }
+   public void Release(IntPtr h,IntPtr owner,int pid){
+     if(!Matches(h,owner,pid)||!Owns(h,owner,pid))return;
+     int current;
+     // Restore the effective state with the original style in place. Windows
+     // reports the enabled state, not the application's previous policy enum.
+     if(changedNc&&Read(h,NcEnabled,out current)&&current==0){
+       if(Write(h,NcPolicy,UseWindowStyle)&&originalNc&&Read(h,NcEnabled,out current)&&current==0)
+         Write(h,NcPolicy,2);
+     }
+     if(changedCorner&&Read(h,Corner,out current)&&current==Square)Write(h,Corner,oldCorner);
+     if(changedBorder&&Read(h,Border,out current)&&current==NoBorder)Write(h,Border,oldBorder);
+     changedNc=changedCorner=changedBorder=false;attached=IntPtr.Zero;
+   }
  }
  bool closing;
  Action restore=delegate{};
@@ -1532,10 +1623,16 @@ partial class Columns:Form {
    else if(box.SelectedIndex>0)navigate((string)box.SelectedItem,false,false,false);
  };
  Rectangle r=new Rectangle();int style=0,ex=0;
+ var frame=new PaneFrame();
+ int frameRevision=displaySettle.Revision;
+ bool frameDirty=false,firstLayout=true;
  restore+=delegate{
    if(!Valid(h)||GetParent(h)!=Handle||OwnerPid(h)!=pid)return;
    // A fresh show lets the shell register the original top-level window again.
    if(IsWindowVisible(h))ShowWindow(h,0);
+   if(GetParent(h)!=Handle||OwnerPid(h)!=pid)return;
+   SetWindowLong(h,-16,style&~0x10000000); // original frame while still hidden
+   frame.Release(h,Handle,pid);
    if(GetParent(h)!=Handle||OwnerPid(h)!=pid)return;
    SetWindowLongPtr(h,-8,IntPtr.Zero);SetWindowLong(h,-20,ex);SetWindowLong(h,-16,style);
    SetWindowPos(h,IntPtr.Zero,r.X,r.Y,r.Width-r.X,r.Height-r.Y,0x74);
@@ -1544,19 +1641,32 @@ partial class Columns:Form {
  ShowWindow(h,9);GetWindowRect(h,out r);style=GetWindowLong(h,-16);ex=GetWindowLong(h,-20);
  SetWindowLongPtr(h,-8,Handle);
  if(GetParent(h)!=Handle)throw new Exception("Cannot assign owner");
- SetWindowLong(h,-16,(style&0x3f30ffff)|unchecked((int)0x80000000));
- SyncTaskbar(h,Handle,pid,true);
  Brand(h);
  views[index]=h;
  }else box.Enabled=false;
  Rectangle last=r;bool hidden=false;
  Action size=delegate{
-   if(closing||h==IntPtr.Zero||GetParent(h)!=Handle||WindowState==FormWindowState.Minimized)return;
+   if(closing||h==IntPtr.Zero||GetParent(h)!=Handle||OwnerPid(h)!=pid||WindowState==FormWindowState.Minimized)return;
    if(!panel.Visible){if(!hidden)ShowWindow(h,0);hidden=true;return;}
+   long now=elapsed.ElapsedMilliseconds;
+   if(!displaySettle.CanArrange(now,WindowState==FormWindowState.Minimized)||panel.Width<=0||panel.Height<=0)return;
    if(IsIconic(h))ShowWindow(h,4);
+   frameDirty|=frame.Repair(h,Handle,pid,now,firstLayout||frameRevision!=displaySettle.Revision);
+   if(SyncTaskbar(h,Handle,pid,firstLayout))frameDirty=false;
+   firstLayout=false;
+   frameRevision=displaySettle.Revision;
    var pt=panel.PointToScreen(Point.Empty);
-   if(panel.Width>0&&panel.Height>0)SetWindowPos(h,IntPtr.Zero,pt.X,pt.Y,panel.Width,panel.Height,0x270);
-   GetWindowRect(h,out last); hidden=false;
+   Rectangle bounds;
+   if(!GetWindowRect(h,out bounds)||GetParent(h)!=Handle||OwnerPid(h)!=pid)return;
+   // GetWindowRect returns left, top, right, bottom in the four RECT fields.
+   bool moved=bounds.X!=pt.X||bounds.Y!=pt.Y||bounds.Width-pt.X!=panel.Width||bounds.Height-pt.Y!=panel.Height;
+   int flags=PaneFrame.PositionFlags(moved,frameDirty,hidden||!IsWindowVisible(h));
+   if(flags!=0){
+     if(!SetWindowPos(h,IntPtr.Zero,pt.X,pt.Y,panel.Width,panel.Height,flags))return;
+     frameDirty=false;hidden=false;
+     if(!GetWindowRect(h,out bounds))return;
+   }
+   last=bounds;
  };
  Action raise=delegate{if(!closing&&panel.Visible&&WindowState!=FormWindowState.Minimized&&GetParent(h)==Handle)SetWindowPos(h,IntPtr.Zero,0,0,0,0,0x213);};
  Activated+=delegate{if(!closing)BeginInvoke(raise);};
@@ -1580,6 +1690,7 @@ partial class Columns:Form {
  timer.Tick+=delegate{
    if(closing){timer.Stop();return;}
    RenderLive(index);
+   if(!displaySettle.CanArrange(elapsed.ElapsedMilliseconds,WindowState==FormWindowState.Minimized))return;
    if(!panel.Visible&&WindowState!=FormWindowState.Minimized){
      pendingWindow[index]=IntPtr.Zero;
      if(opening==index){sequence++;opening=-1;invoked=false;nextOpen=recoveryClock.ElapsedMilliseconds+1000;}
@@ -1623,19 +1734,21 @@ partial class Columns:Form {
        }
        Text="Codex Columns   |   "+L("Waiting for Codex windows","正在等待 Codex 窗口","正在等待 Codex 視窗");return;
      }
-     h=next;pid=OwnerPid(h);views[index]=h;reader=new ChatReader();version++;pollVersion++;reading=false;
+     int nextPid=OwnerPid(next);
+     bool returning=frame.Matches(next,Handle,nextPid);
+     h=next;pid=nextPid;views[index]=h;reader=new ChatReader();version++;pollVersion++;reading=false;
      if(!recovering&&!signedOut&&!sidebarLoad.Pending)sidebarLoad.Arm(elapsed.ElapsedMilliseconds);
      SetLive(index,Live.Checking);
      ShowWindow(h,9);
      box.Busy=false;box.UseWaitCursor=false;
      current[index]=null;onNewChat[index]=false;RefreshMenus();
-     GetWindowRect(h,out r);style=GetWindowLong(h,-16);ex=GetWindowLong(h,-20);
+     if(!returning){GetWindowRect(h,out r);style=GetWindowLong(h,-16);ex=GetWindowLong(h,-20);}
      SetWindowLongPtr(h,-8,Handle);
      if(GetParent(h)!=Handle){views[index]=IntPtr.Zero;return;}
      if(opening==index){opening=-1;invoked=false;}
      retry=false;reopen.Visible=false;
-     SetWindowLong(h,-16,(style&0x3f30ffff)|unchecked((int)0x80000000));
-     SyncTaskbar(h,Handle,pid,true);
+     if(!returning)frame=new PaneFrame();
+     firstLayout=true;frameDirty=false;
      Brand(h);hidden=false;size();raise();box.Enabled=true;RefreshMenus();poll();
      if(Array.IndexOf(views,IntPtr.Zero)<0){
        try{File.WriteAllLines("handles.txt",Array.ConvertAll(views,x=>x.ToString()));}catch(IOException){}catch(UnauthorizedAccessException){}
@@ -1645,12 +1758,10 @@ partial class Columns:Form {
      else if(result.Target!=null)result.Set(Result.Reconnected,result.Target);
      return;
    }
-   SyncTaskbar(h,Handle,pid,false);
    if(recovering||needsResume[index])RestoreWhenReady();
    if(WindowState==FormWindowState.Minimized)return;
    if(++ticks>=3){ticks=0;poll();}
-   Rectangle bounds;GetWindowRect(h,out bounds);var pt=panel.PointToScreen(Point.Empty);
-   if((panel.Visible&&IsIconic(h))||hidden==panel.Visible||bounds.X!=pt.X||bounds.Y!=pt.Y||bounds.Width-pt.X!=panel.Width||bounds.Height-pt.Y!=panel.Height)size();
+   size();
  };
  timer.Start();BeginInvoke(raise);FormClosed+=delegate{timer.Dispose();};size();BeginInvoke(poll);
  }

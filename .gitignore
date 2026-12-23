@@ -18,3 +18,4 @@
 !tests/AutoListTests.cs
 !tests/TaskbarTests.cs
 !tests/CategoryTests.cs
+!tests/FrameTests.cs

@@ -46,7 +46,7 @@ Columns infers status from the desktop controls. Their labels can vary by app ve
 ## Start in one click
 
 1. Use Windows 11 x64 with the Microsoft Store Codex desktop app, Windows PowerShell 5.1 and the .NET Framework x64 compiler. No administrator privileges or separate .NET SDK are required.
-2. Download **codex-columns-v4.6.0.zip** from the release assets and extract the entire folder. Open **CodexColumns.exe**. The first launch builds the window manager locally. To upgrade, close the previous Columns frame first. You can keep Codex open.
+2. Download **codex-columns-v4.6.1.zip** from the release assets and extract the entire folder. Open **CodexColumns.exe**. The first launch builds the window manager locally. To upgrade, close the previous Columns frame first. You can keep Codex open.
 3. Sign in if prompted and open the Codex chat view. The launcher starts Codex if needed, reuses open windows and brings an existing Columns frame forward. Keep Columns open while the remaining panes load.
 4. Expand the groups you use in the native Codex sidebar. Pick a title above a pane or choose **＋ New chat**. Choose **Refresh from sidebar** at the bottom of the menu after renaming or removing a chat.
 
@@ -59,6 +59,10 @@ The menu follows the order of the expanded groups in your Codex sidebar. The lef
 After startup, sign-in or a window reconnect, Columns waits for the chat view and reads titles from expanded sidebar groups. All panes share the result. If needed, one pane briefly opens its sidebar and closes it again. Loading retries are limited. If a title is still missing, expand its group and choose **Refresh from sidebar**. A refresh does not select a chat.
 
 Attached panes share the Columns taskbar button. If Codex gives a pane its own button again, Columns removes the duplicate while it owns that pane. Standalone windows and the notification area icon are unaffected.
+
+## When the display changes
+
+Columns waits 450 ms after the last display or scaling notification before adjusting pane positions. It checks for native frames that return on attached windows and asks Windows to suppress extra borders, shadows and rounded corners where supported. Closing the frame releases these per-window changes. No display settings are changed. These precautions cannot clear an outline already stuck on the desktop. Their effect on recurring outlines during real display switches is still being evaluated.
 
 ## Resume a session or save a workspace
 
@@ -136,7 +140,7 @@ Close Columns before clearing files. You can remove a leftover `names.txt` from 
 ### 一键启动
 
 1. 需要 Windows 11 x64、微软商店版 Codex、Windows PowerShell 5.1 和 .NET Framework 64 位 C# 编译器。无需管理员权限或另装 .NET SDK。
-2. 在发行版附件中下载 **codex-columns-v4.6.0.zip**，完整解压并双击 **CodexColumns.exe**。首次启动会在本机编译分栏程序。升级前先关闭旧版 Columns 外框，可保留 Codex 窗口。
+2. 在发行版附件中下载 **codex-columns-v4.6.1.zip**，完整解压并双击 **CodexColumns.exe**。首次启动会在本机编译分栏程序。升级前先关闭旧版 Columns 外框，可保留 Codex 窗口。
 3. 按提示登录并进入 Codex 聊天界面。启动器会按需打开 Codex、复用已有窗口或将现有分栏置于前台。请等待其余栏位加载。
 4. 在 Codex 侧栏展开常用分组。点击每栏顶部的菜单选择标题或「＋ 新聊天」。会话改名或删除后，可点击菜单底部的「从侧栏刷新」。
 
@@ -149,6 +153,10 @@ Close Columns before clearing files. You can remove a leftover `names.txt` from 
 启动、重新登录或窗口重新接入后，Columns 会等待聊天界面就绪，自动读取侧栏中已展开分组的会话标题，所有栏共用这份列表。必要时会短暂打开一栏的侧栏，读取后再收起。自动重试次数有限。如果仍有缺项，请展开对应分组，点击「从侧栏刷新」。刷新列表不会切换会话。
 
 已接入的窗口共用 Columns 的任务栏按钮。如果某一栏重新出现独立的 Codex 按钮，Columns 会在该栏仍由它管理时移除重复按钮。独立窗口和系统托盘图标不受影响。
+
+### 切换显示器或缩放比例时
+
+Columns 会在最后一次显示或缩放通知后等待 450 毫秒，再调整分栏位置。如果已接入的窗口重新出现原生外框，Columns 会重新处理，并在系统支持时抑制额外的边框、阴影和圆角。关闭外框时会撤销这些窗口级改动。系统显示设置保持不变。这些措施无法清除已经留在桌面上的轮廓，能否避免实际切屏时再次出现仍待验证。
 
 ### 自动恢复与命名工作区
 
