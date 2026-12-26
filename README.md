@@ -12,6 +12,16 @@ Keep up to three Codex chats side by side. Follow a running task in one pane, as
 
 *The illustration uses fictional conversations. The two examples below show the updated controls with simulated data.*
 
+## Keep your place when you close a preview
+
+Open a PDF, a file or a link in one pane while two other chats keep running. **Scroll protection** tries to keep the latest reply in view when you return. If you were reading an earlier reply, it tracks the visible paragraph or turn instead. Each window keeps its own position. Scroll with the wheel, touch the conversation or use a navigation key to take over immediately.
+
+1. Install [〔↗ Node.js 24 or later〕](https://nodejs.org/) on Windows and extract the latest Columns ZIP. Save work and quit Codex, including its tray icon.
+2. Double-click **Protect.cmd** or run `.\CodexColumns.exe --protect`. This works without Matrix and keeps your current colors. For rain and protection together, install [〔↗ Codex Matrix v1.4.0 or later〕](https://github.com/ZhongTianyang0915/codex-matrix/releases/latest) and use `--matrix` instead.
+3. To stop protection, quit Codex completely and reopen with **CodexColumns.exe** without arguments. The regular launcher keeps its original behavior.
+
+**Use protected mode only on a trusted PC.** It starts the Store app with a random loopback debugging port. Other local programs could access that session until Codex exits. The guard checks the listener owner and keeps positions in memory. It does not save message text. It relies on desktop UI markers and may miss a position when the conversation is replaced or older messages are unloaded. This is an unofficial workaround for [〔↗ preview jumps〕](https://github.com/openai/codex/issues/70302).
+
 ## Remaining account quota
 
 ![Example of a 5-hour window with 16 percent remaining and a weekly window with 72 percent remaining](quota-preview.png)
@@ -46,7 +56,7 @@ Columns infers status from the desktop controls. Their labels can vary by app ve
 ## Start in one click
 
 1. Use Windows 11 x64 with the Microsoft Store Codex desktop app, Windows PowerShell 5.1 and the .NET Framework x64 compiler. No administrator privileges or separate .NET SDK are required.
-2. Download **codex-columns-v4.6.1.zip** from the release assets and extract the entire folder. Open **CodexColumns.exe**. The first launch builds the window manager locally. To upgrade, close the previous Columns frame first. You can keep Codex open.
+2. Download **codex-columns-v4.7.0.zip** from the release assets and extract the entire folder. Open **CodexColumns.exe**. The first launch builds the window manager locally. To upgrade, close the previous Columns frame first. You can keep Codex open.
 3. Sign in if prompted and open the Codex chat view. The launcher starts Codex if needed, reuses open windows and brings an existing Columns frame forward. Keep Columns open while the remaining panes load.
 4. Expand the groups you use in the native Codex sidebar. Pick a title above a pane or choose **＋ New chat**. Choose **Refresh from sidebar** at the bottom of the menu after renaming or removing a chat.
 
@@ -107,6 +117,16 @@ Close Columns before clearing files. You can remove a leftover `names.txt` from 
 
 上方分栏示意图使用虚构会话，额度与任务状态预览使用模拟数据。
 
+### 关闭预览后，继续读到刚才的位置
+
+在一栏查看 PDF、文件或网页时，另外两栏可以继续工作。**滚动位置保护**会尝试在关闭预览后保留最新回复。如果你正在翻阅旧消息，它会尽量回到刚才的段落或对话轮次。每个窗口独立记录位置。滚动鼠标滚轮、触摸对话或按翻页键即可接管。
+
+1. 在 Windows 安装 [〔↗ Node.js 24 或更高版本〕](https://nodejs.org/)，完整解压新版 Columns。保存工作，从系统托盘完全退出 Codex。
+2. 双击 **Protect.cmd** 或运行 `.\CodexColumns.exe --protect`。无需安装 Matrix，保留当前配色。若想同时使用字符雨和滚动保护，请安装 [〔↗ Codex Matrix v1.4.0 或更高版本〕](https://github.com/ZhongTianyang0915/codex-matrix/releases/latest)，改用 `--matrix` 启动。
+3. 如需停用，请完全退出 Codex，再直接双击 **CodexColumns.exe**。常规启动方式保持不变。
+
+**请仅在可信的个人电脑上使用保护模式。** 此模式通过随机本机回环调试端口启动商店版应用。完全退出 Codex 前，本机其他程序可能通过该端口访问当前会话。工具会核对端口所属进程，阅读位置仅保留在内存中，不保存消息正文。此功能依赖桌面版界面标记，会话被替换或旧消息尚未加载时可能无法准确恢复。这是针对[〔↗ 预览跳转问题〕](https://github.com/openai/codex/issues/70302)的非官方解决方案。
+
 ### 账号剩余额度
 
 标题栏右侧显示 Codex 返回的各周期**剩余百分比**，三栏共用一份读数。悬停可查看已用比例、本地重置时间和倒计时。窗口较窄时会精简文字。如果只返回周额度，就只显示一项。横线表示暂时没有数据。
@@ -140,7 +160,7 @@ Close Columns before clearing files. You can remove a leftover `names.txt` from 
 ### 一键启动
 
 1. 需要 Windows 11 x64、微软商店版 Codex、Windows PowerShell 5.1 和 .NET Framework 64 位 C# 编译器。无需管理员权限或另装 .NET SDK。
-2. 在发行版附件中下载 **codex-columns-v4.6.1.zip**，完整解压并双击 **CodexColumns.exe**。首次启动会在本机编译分栏程序。升级前先关闭旧版 Columns 外框，可保留 Codex 窗口。
+2. 在发行版附件中下载 **codex-columns-v4.7.0.zip**，完整解压并双击 **CodexColumns.exe**。首次启动会在本机编译分栏程序。升级前先关闭旧版 Columns 外框，可保留 Codex 窗口。
 3. 按提示登录并进入 Codex 聊天界面。启动器会按需打开 Codex、复用已有窗口或将现有分栏置于前台。请等待其余栏位加载。
 4. 在 Codex 侧栏展开常用分组。点击每栏顶部的菜单选择标题或「＋ 新聊天」。会话改名或删除后，可点击菜单底部的「从侧栏刷新」。
 

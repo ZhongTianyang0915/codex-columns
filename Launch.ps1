@@ -1,4 +1,4 @@
-﻿param([string]$Directory=(Join-Path $env:LOCALAPPDATA 'CodexColumnsPublic'),[switch]$Check,[switch]$Matrix)
+﻿param([string]$Directory=(Join-Path $env:LOCALAPPDATA 'CodexColumnsPublic'),[switch]$Check,[switch]$Matrix,[switch]$Protect)
 $ErrorActionPreference='Stop'
 $matrixScript=Join-Path $env:LOCALAPPDATA 'CodexMatrix\Start-CodexMatrix.ps1'
 $framePath=Join-Path $Directory 'Columns.exe'
@@ -59,6 +59,17 @@ function Get-ColumnDesktopState([string]$exe) {
     [pscustomobject]@{Action=$action;Frame=$frame;Handle=$handle;DesktopId=$desktopId}
 }
 
+function Start-ProtectedDesktop([string]$exe) {
+    $node=Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if(!$node -or [int](& $node.Source -p 'parseInt(process.versions.node)') -lt 24){
+        throw 'Install Node.js 24 or newer for protected mode, or use the regular launcher.'
+    }
+    foreach($file in 'guard-session.mjs','scroll-guard.js'){
+        if(!(Test-Path -LiteralPath (Join-Path $PSScriptRoot $file))){throw "Missing $file. Extract the full ZIP."}
+    }
+    Start-Process -FilePath $node.Source -WindowStyle Hidden -WorkingDirectory $PSScriptRoot -ArgumentList ('"'+$PSScriptRoot+'\guard-session.mjs" "'+$exe+'"')
+}
+
 function Start-ColumnDesktop {
     $info=[Diagnostics.ProcessStartInfo]::new()
     $info.FileName=Join-Path $PSHOME 'powershell.exe'
@@ -94,6 +105,8 @@ function Connect-Columns([int]$desktopId) {
 }
 
 function Invoke-ColumnLaunch([string]$exe,[string]$family) {
+    if($Protect -and $Matrix){throw 'Choose --protect or --matrix. Matrix 1.4 and later already include scroll protection.'}
+    if($Protect -and (Get-Process ChatGPT -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $exe})){throw 'Save work and quit Codex including its tray icon before starting protected mode.'}
     $started=$false
     $woken=$false
     $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -106,7 +119,9 @@ function Invoke-ColumnLaunch([string]$exe,[string]$family) {
             'Attach'    { Connect-Columns $state.DesktopId; return }
             'Start'     {
                 if(!$started){
-                    if($Matrix){
+                    if($Protect){
+                        Start-ProtectedDesktop $exe
+                    }elseif($Matrix){
                         if(!(Test-Path -LiteralPath $matrixScript)){throw 'Install Codex Matrix first, or start Codex Columns without --matrix.'}
                         Start-ColumnDesktop
                     }else{

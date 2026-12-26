@@ -19,3 +19,9 @@
 !tests/TaskbarTests.cs
 !tests/CategoryTests.cs
 !tests/FrameTests.cs
+
+!test-session.mjs
+!test-scroll.mjs
+!guard-session.mjs
+!scroll-guard.js
+!Protect.cmd

@@ -1,4 +1,4 @@
-﻿param([switch]$Check,[switch]$Matrix)
+﻿param([switch]$Check,[switch]$Matrix,[switch]$Protect)
 $ErrorActionPreference='Stop'
 $dest=Join-Path $env:LOCALAPPDATA 'CodexColumnsPublic'
 if($Check){$dest=Join-Path $env:TEMP ('ColumnsTest-'+[guid]::NewGuid())}
@@ -66,7 +66,7 @@ try{
         Write-Output 'Passed offline build, layout, language, menu, session and launch checks.'
         return
     }
-    & $launch -Directory $dest -Matrix:$Matrix
+    & $launch -Directory $dest -Matrix:$Matrix -Protect:$Protect
 }finally{
     if($owned){$mutex.ReleaseMutex()}
     $mutex.Dispose()

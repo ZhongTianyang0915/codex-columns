@@ -11,7 +11,8 @@ internal static class ColumnEntry
     {
         bool check = args.Length == 1 && args[0] == "--check";
         bool matrix = args.Length == 1 && args[0] == "--matrix";
-        if (args.Length != 0 && !check && !matrix) return 2;
+        bool protect = args.Length == 1 && args[0] == "--protect";
+        if (args.Length != 0 && !check && !matrix && !protect) return 2;
         string root = AppDomain.CurrentDomain.BaseDirectory;
         try
         {
@@ -20,7 +21,7 @@ internal static class ColumnEntry
             var info = new ProcessStartInfo {
                 FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
                 Arguments = "-NoLogo -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File \""+
-                            script+"\""+(check ? " -Check" : matrix ? " -Matrix" : ""),
+                            script+"\""+(check ? " -Check" : matrix ? " -Matrix" : protect ? " -Protect" : ""),
                 WorkingDirectory = root,
                 UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
                 RedirectStandardOutput = true, RedirectStandardError = true
