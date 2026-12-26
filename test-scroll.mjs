@@ -104,12 +104,26 @@ async function exercise(){
   i.dispatchEvent(new WheelEvent('wheel',{bubbles:true}));i.scrollTop=1550;
   i.dispatchEvent(new Event('scroll'));await wait(230);close.click();await wait(120);
   check(i.scrollTop===1550,'do not revive a cancelled checkpoint');
+  // Narrow panels temporarily remove the composer (and therefore its thread ID).
+  const narrow=make('narrow');
+  delete narrow.dataset.conversationId;
+  const composer=document.createElement('div');
+  composer.dataset.aboveComposerConversationId='narrow';
+  narrow.append(composer);narrow.scrollTop=5690;await wait(180);
+  narrow.setAttribute('inert','');composer.remove();narrow.style.width='0px';await wait(220);
+  narrow.removeAttribute('inert');narrow.style.width='220px';narrow.scrollTop=312;
+  await wait(70);narrow.append(composer);await wait(410);
+  check(bottom(narrow),'keep bookmark while composer ID is temporarily missing');
+  narrow.setAttribute('inert','');composer.remove();await wait(120);
+  composer.dataset.aboveComposerConversationId='unrelated';
+  narrow.append(composer);narrow.removeAttribute('inert');narrow.scrollTop=123;await wait(350);
+  check(narrow.scrollTop===123,'new composer ID must discard previous bookmark');
   document.getElementById('results').textContent=JSON.stringify({checks,failures});
 }
 try {
   writeFileSync(file,'<!DOCTYPE html><meta charset=utf-8><pre id="results"></pre><script>function install(){'+source+'\n}\n('+exercise+')().catch(e=>document.getElementById("results").textContent=e.message)</script>');
   const p=spawnSync(edge,['--headless=new','--disable-gpu','--no-first-run','--disable-background-networking',
-    '--no-default-browser-check','--user-data-dir='+profile,'--virtual-time-budget=15500','--dump-dom',pathToFileURL(file).href],
+    '--no-default-browser-check','--user-data-dir='+profile,'--virtual-time-budget=18000','--dump-dom',pathToFileURL(file).href],
     {encoding:'utf8',windowsHide:true,timeout:30000});
   assert.equal(p.status,0,p.error?.message||p.stderr.slice(-300));
   const result=p.stdout.match(/<pre id="results">([^<]+)<\/pre>/)?.[1];

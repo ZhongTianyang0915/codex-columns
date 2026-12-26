@@ -54,7 +54,11 @@
     function restore(el,state) {
         const mark=state.saved;
         if (!state.hold || !mark || !el.isConnected || !width(el) || !el.clientHeight) return;
-        if (identity(el)!==mark.id) {
+        const current=identity(el);
+        if (current!==mark.id) {
+            // A full-width preview drops the composer before the transcript.
+            // Wait for its ID to return before deciding whether the chat changed.
+            if (mark.id.split('|')[1] && !current.split('|')[1]) return;
             release(state);
             state.saved=null;
             return;
@@ -185,7 +189,9 @@
             if (r.type==='attributes') {
                 for (const [el,state] of panes) {
                     if (r.target===el || r.target.contains(el)) {
-                        if (state.saved && state.saved.id!==identity(el)) {
+                        const current=identity(el);
+                        if (state.saved && width(el) && state.saved.id!==current &&
+                            (!state.saved.id.split('|')[1] || current.split('|')[1])) {
                             release(state);state.saved=null;state.preview=null;sample(el,state);
                         }
                         measure(el);
