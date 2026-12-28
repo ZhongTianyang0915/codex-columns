@@ -17,7 +17,7 @@ try{
     }
     $running=Get-Process -Name Columns -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $frame} | Select-Object -First 1
     if(!$running){
-        $sources=@('Host.cs','Quota.cs','QuotaModel.cs','MatrixColumns.ico')
+        $sources=@('Host.cs','NotificationBridge.cs','notification-router.mjs','guard-session.mjs','scroll-guard.js','Quota.cs','QuotaModel.cs','MatrixColumns.ico')
         $rebuild=$Check -or !(Test-Path -LiteralPath $frame)
         foreach($name in $sources){
             $from=Join-Path $PSScriptRoot $name
@@ -29,7 +29,7 @@ try{
             $temp=Join-Path $dest ('build-'+[guid]::NewGuid()+'.exe')
             $params=@('/nologo','/target:winexe','/platform:x64','/optimize+','/codepage:65001',
                 "/reference:$wpf\UIAutomationClient.dll","/reference:$wpf\UIAutomationTypes.dll","/reference:$wpf\WindowsBase.dll",
-                "/win32icon:$PSScriptRoot\MatrixColumns.ico","/out:$temp","/reference:System.Web.Extensions.dll","$PSScriptRoot\Host.cs","$PSScriptRoot\Quota.cs","$PSScriptRoot\QuotaModel.cs")
+                "/win32icon:$PSScriptRoot\MatrixColumns.ico","/out:$temp","/reference:System.Web.Extensions.dll","/reference:System.Management.dll","$PSScriptRoot\Host.cs","$PSScriptRoot\NotificationBridge.cs","$PSScriptRoot\Quota.cs","$PSScriptRoot\QuotaModel.cs")
             $log=& $compiler @params
             if($LASTEXITCODE -ne 0){throw "Build failed. $($log -join ' ')"}
             if(Test-Path -LiteralPath $frame){[IO.File]::Replace($temp,$frame,"$dest\previous.exe")}
@@ -49,11 +49,11 @@ try{
         & "$dest\QuotaTests.exe"
         if($LASTEXITCODE){throw 'Quota self-test failed.'}
         # Build the UI checks with the same host code and references as Columns.
-        foreach($suite in 'AutoListTests','TaskbarTests','CategoryTests','FrameTests'){
+        foreach($suite in 'AutoListTests','TaskbarTests','CategoryTests','FrameTests','BridgeTests'){
             $testArgs=@('/nologo','/target:exe','/platform:x64','/optimize+','/codepage:65001',
                 "/reference:$wpf\UIAutomationClient.dll","/reference:$wpf\UIAutomationTypes.dll","/reference:$wpf\WindowsBase.dll",
                 '/reference:System.Web.Extensions.dll',"/main:$suite","/out:$dest\$suite.exe",
-                "$PSScriptRoot\Host.cs","$PSScriptRoot\Quota.cs","$PSScriptRoot\QuotaModel.cs","$PSScriptRoot\tests\$suite.cs")
+                "/reference:System.Management.dll","$PSScriptRoot\Host.cs","$PSScriptRoot\NotificationBridge.cs","$PSScriptRoot\Quota.cs","$PSScriptRoot\QuotaModel.cs","$PSScriptRoot\tests\$suite.cs")
             & $compiler @testArgs
             if($LASTEXITCODE){throw "$suite build failed."}
             Push-Location -LiteralPath $dest
@@ -71,7 +71,7 @@ try{
     if($owned){$mutex.ReleaseMutex()}
     $mutex.Dispose()
     if($Check){
-        foreach($name in 'Columns.exe','QuotaTests.exe','AutoListTests.exe','TaskbarTests.exe','CategoryTests.exe','FrameTests.exe','Host.cs','Quota.cs','QuotaModel.cs','MatrixColumns.ico','test-layout.txt','check-spaces.txt','check-session.txt'){
+        foreach($name in 'Columns.exe','QuotaTests.exe','AutoListTests.exe','TaskbarTests.exe','CategoryTests.exe','FrameTests.exe','BridgeTests.exe','Host.cs','NotificationBridge.cs','notification-router.mjs','guard-session.mjs','scroll-guard.js','Quota.cs','QuotaModel.cs','MatrixColumns.ico','test-layout.txt','check-spaces.txt','check-session.txt'){
             $testFile=Join-Path $dest $name
             if(Test-Path -LiteralPath $testFile){Remove-Item -LiteralPath $testFile -Force -ErrorAction SilentlyContinue}
         }

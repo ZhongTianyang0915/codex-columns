@@ -25,3 +25,7 @@
 !guard-session.mjs
 !scroll-guard.js
 !Protect.cmd
+!tests/BridgeTests.cs
+!NotificationBridge.cs
+!notification-router.mjs
+!test-notifications.mjs

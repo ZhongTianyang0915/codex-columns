@@ -1184,6 +1184,58 @@ partial class Columns:Form {
      changedNc=changedCorner=changedBorder=false;attached=IntPtr.Zero;
    }
  }
+ // Keep conversation identifiers and draft checks inside the renderer bridge.
+ // The host sends only owned HWNDs, bounds and small state flags, and accepts
+ // a focus request only for the very same slot, generation and HWND.
+ [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+ void ObserveNotifications(Func<int> count,Action<int> layout){
+    int livePid=0;
+    var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+    var bridge=new NotificationBridge((slot,wanted,session)=>{
+        try{
+            BeginInvoke((Action)delegate{
+                if(closing || signedOut || recovering || !CanReadAccount() || session!=generation ||
+                   slot<0 || slot>=views.Length || !Enabled)return;
+                var h=views[slot];
+                if(h==IntPtr.Zero || h.ToInt64()!=wanted || !Attached(h) || OwnerPid(h)!=livePid)return;
+                if(WindowState==FormWindowState.Minimized)ShowWindow(Handle,9);
+                if(slot>=count())layout(slot+1);
+                if(!Attached(h)||!menus[slot].Visible)return;
+                if(IsIconic(h))ShowWindow(h,4);
+                Activate();
+                SetForegroundWindow(h);
+            });
+        }catch(InvalidOperationException){}
+    });
+    var snapshotTimer=new Timer{Interval=650};
+    Action publish=delegate{
+        if(closing||signedOut||!CanReadAccount()||recovering||!Enabled){
+            livePid=0;bridge.Update(0,null);return;
+        }
+        bool frozen=WindowState==FormWindowState.Minimized;
+        int pid=0;
+        var panes=new List<object>();
+        for(int i=0;i<views.Length;i++){
+            var h=views[i];Rectangle bounds;
+            if(h==IntPtr.Zero||menus[i]==null||GetParent(h)!=Handle||!GetWindowRect(h,out bounds))continue;
+            int owner=OwnerPid(h);
+            if(owner<=0 || pid!=0&&owner!=pid){pid=0;break;}
+            pid=owner;
+            panes.Add(new {
+                slot=i,hwnd=h.ToInt64(),shown=i<count(),blank=onNewChat[i],
+                busy=needsResume[i]||menus[i].Busy||!menus[i].Enabled||menus[i].DroppedDown||opening==i,
+                x=bounds.X,y=bounds.Y,w=bounds.Width-bounds.X,h=bounds.Height-bounds.Y,
+                dpi=GetDpiForWindow(h),frozen=frozen
+            });
+        }
+        livePid=pid;
+        bridge.Update(pid,pid==0?null:json.Serialize(new{generation=generation,panes=panes}));
+    };
+    snapshotTimer.Tick+=delegate{publish();};
+    FormClosing+=delegate{snapshotTimer.Stop();bridge.Dispose();};
+    FormClosed+=delegate{snapshotTimer.Dispose();};
+    publish();snapshotTimer.Start();
+ }
  bool closing;
  Action restore=delegate{};
  SplitContainer Split(Control p){
@@ -2064,7 +2116,7 @@ partial class Columns:Form {
      if(!reconnect)f.menus[i].ResumeLast(saved.Chats[i]);
    }
  }
- ready=true;persist.Start();f.StartQuota();
+ ready=true;persist.Start();f.StartQuota();f.ObserveNotifications(()=>paneCount,layout);
  }catch(Exception e){File.WriteAllText("error.log",e.Message);f.Close();}};
  f.FormClosing+=delegate{
    f.StopQuota();
