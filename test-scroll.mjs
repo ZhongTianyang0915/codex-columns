@@ -118,12 +118,147 @@ async function exercise(){
   composer.dataset.aboveComposerConversationId='unrelated';
   narrow.append(composer);narrow.removeAttribute('inert');narrow.scrollTop=123;await wait(350);
   check(narrow.scrollTop===123,'new composer ID must discard previous bookmark');
+  // Narrow previews unmount parts of the transcript in several independent tasks.
+  const slow=make('slow');
+  delete slow.dataset.conversationId;
+  const input=document.createElement('div');
+  input.dataset.aboveComposerConversationId='slow';
+  slow.append(input);
+  const openFile=document.createElement('span');
+  openFile.setAttribute('role','button');
+  openFile.setAttribute('data-file-reference','');
+  openFile.setAttribute('data-inline-mention-interactive','');
+  slow.children[26].append(openFile);
+  slow.scrollTop=3077;
+  await wait(200);
+  const press=el=>el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType:'mouse',button:0}));
+  press(openFile);
+  openFile.click();
+  slow.setAttribute('inert','');
+  input.remove();slow.scrollTop=0;
+  await wait(1400);
+  const dismiss=document.createElement('button');
+  dismiss.setAttribute('aria-label','Close notes.txt');document.body.append(dismiss);
+  dismiss.click();slow.removeAttribute('inert');
+  await wait(1650);
+  slow.append(input);
+  await wait(240);
+  check(slow.scrollTop===3077,'restore history when ID returns well after closing');
+  slow.scrollTop=0;slow.dispatchEvent(new Event('scroll'));await wait(220);
+  check(slow.scrollTop===3077,'second reset after close');
+  slow.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:-50}));
+  slow.scrollTop=1560;await wait(230);
+  check(slow.scrollTop===1560,'delayed recovery respects manual scroll');
+
+  const late=make('late');
+  const doc=document.createElement('a');doc.href='https://example.invalid/report';
+  doc.onclick=ev=>ev.preventDefault();late.lastChild.prepend(doc);
+  late.scrollTop=5690;await wait(180);
+  press(doc);doc.click();await wait(1320);
+  late.scrollTop=0;late.dispatchEvent(new Event('scroll'));await wait(230);
+  check(bottom(late),'late same-width reset before closing');
+  dismiss.click();await wait(1450);late.scrollTop=0;
+  late.dispatchEvent(new Event('scroll'));await wait(240);
+  check(bottom(late),'late same-width reset after closing');
+
+  const pressHost=make('press');
+  const file=document.createElement('span');file.setAttribute('data-markdown-sandbox-href','local.txt');
+  pressHost.children[30].prepend(file);pressHost.scrollTop=3581;await wait(200);
+  press(file);pressHost.scrollTop=0;file.click();await wait(260);
+  check(pressHost.scrollTop===3581,'save before pointerdown changes scrollTop');
+  pressHost.dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true}));
+  pressHost.scrollTop=0;await wait(250);
+  check(pressHost.scrollTop===0,'Home cancels pending file restores');
+
+  const old=make('async');
+  old.scrollTop=2456;await wait(180);
+  const inline=document.createElement('span');inline.dataset.inlineMentionInteractive='true';
+  old.children[21].append(inline);press(inline);inline.click();
+  old.remove();await wait(120);
+  const fresh=old.cloneNode(false);
+  delete fresh.dataset.conversationId;
+  document.body.append(fresh);await wait(150);
+  fresh.append(...[...old.children].slice(0,8));await wait(170);
+  fresh.dataset.conversationId='async';await wait(180);
+  fresh.append(...old.children);await wait(280);
+  check(fresh.scrollTop===2456,'remount starts empty and renders old turn later');
+  fresh.dataset.conversationId='different';fresh.scrollTop=111;
+  await wait(240);
+  check(fresh.scrollTop===111,'delayed work stops on conversation change');
+
+  const guardOnly=make('other-reader');guardOnly.scrollTop=2120;await wait(180);
+  const link2=document.createElement('span');link2.dataset.fileReference='';
+  guardOnly.children[18].prepend(link2);press(link2);link2.click();
+  guardOnly.dispatchEvent(new WheelEvent('wheel',{bubbles:true}));
+  guardOnly.scrollTop=1010;await wait(160);dismiss.click();await wait(220);
+  check(guardOnly.scrollTop===1010,'cancelled preview cannot restore on another close');
+
+  const stale=make('stale');stale.scrollTop=2500;await wait(180);
+  stale.remove();await wait(60);
+  const stranger=make('stranger');stranger.dataset.conversationId='stale';
+  stranger.scrollTop=120;await wait(150);stranger.dataset.conversationId='stranger';await wait(160);
+  check(stranger.scrollTop===120,'a stale ID alone cannot move unrelated turns');
+
+  const article=make('article');
+  const body=article.children[9];body.style.height='auto';
+  body.replaceChildren(...Array.from({length:36},()=>{
+    const node=document.createElement('p');node.style.cssText='margin:0;height:45px';return node;
+  }));
+  article.scrollTop=1810;await wait(160);
+  const ref=document.createElement('span');ref.dataset.fileReference='';
+  body.children[17].append(ref);press(ref);ref.click();
+  const originalY=body.children[16].getBoundingClientRect().top-article.getBoundingClientRect().top;
+  const rebuilt=article.cloneNode(true);article.remove();await wait(80);
+  const contents=rebuilt.children[9], rest=[...contents.children].slice(10);
+  for(const node of rest) node.remove();
+  document.body.append(rebuilt);await wait(1600);
+  contents.firstChild.style.height='265px';contents.append(...rest);await wait(320);
+  check(Math.abs(contents.children[16].getBoundingClientRect().top-rebuilt.getBoundingClientRect().top-originalY)<1,
+    'remounted long reply retains the paragraph after earlier blocks grow');
+  rebuilt.dispatchEvent(new WheelEvent('wheel',{bubbles:true}));await wait(160);
+
+  const unrelatedClose=document.createElement('button');
+  unrelatedClose.setAttribute('aria-label','Close application settings');document.body.append(unrelatedClose);
+  const reader=make('reader');reader.scrollTop=3500;await wait(180);
+  const button=document.createElement('span');button.dataset.fileReference='';
+  reader.children[30].prepend(button);button.click();await wait(3400);
+  reader.scrollTop=555;reader.dispatchEvent(new Event('scroll'));await wait(160);
+  unrelatedClose.click();await wait(185);
+  check(reader.scrollTop===555,'closing unrelated settings does not replay a preview');
+
+  const slowId=make('eventual');
+  delete slowId.dataset.conversationId;
+  const composer2=document.createElement('div');
+  composer2.dataset.aboveComposerConversationId='eventual';
+  slowId.append(composer2);slowId.scrollTop=3555;await wait(200);
+  slowId.setAttribute('inert','');composer2.remove();slowId.scrollTop=0;await wait(100);
+  slowId.removeAttribute('inert');await wait(3600);slowId.append(composer2);await wait(180);
+  check(slowId.scrollTop===3555,'late composer after passive wait');
+  slowId.dispatchEvent(new Event('touchstart',{bubbles:true}));slowId.scrollTop=512;await wait(300);
+  check(slowId.scrollTop===512,'touch scrolling cancels pending recovery');
+
+  const touch=make('touch-file'),touchLink=document.createElement('span');
+  touchLink.dataset.fileReference='';touch.children[25].prepend(touchLink);
+  touch.scrollTop=2976;await wait(160);
+  touchLink.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType:'touch'}));
+  touch.scrollTop=0;touchLink.dispatchEvent(new Event('touchstart',{bubbles:true}));
+  touchLink.click();await wait(190);
+  check(touch.scrollTop===2976,'a touch tap keeps the pre-focus position');
+  touchLink.dispatchEvent(new Event('touchmove',{bubbles:true}));touch.scrollTop=2340;
+  await wait(280);
+  check(touch.scrollTop===2340,'a touch drag cancels a pending preview reset');
+  const otherSurface=document.createElement('section');
+  otherSurface.dataset.appShellPageSurface='true';document.body.append(otherSurface);
+  const closeTab=document.createElement('button');closeTab.setAttribute('role','tab');
+  otherSurface.append(closeTab);closeTab.click();await wait(150);
+  check(reader.scrollTop===555,'tabs in another page surface cannot replay a bookmark');
+
   document.getElementById('results').textContent=JSON.stringify({checks,failures});
 }
 try {
   writeFileSync(file,'<!DOCTYPE html><meta charset=utf-8><pre id="results"></pre><script>function install(){'+source+'\n}\n('+exercise+')().catch(e=>document.getElementById("results").textContent=e.message)</script>');
   const p=spawnSync(edge,['--headless=new','--disable-gpu','--no-first-run','--disable-background-networking',
-    '--no-default-browser-check','--user-data-dir='+profile,'--virtual-time-budget=18000','--dump-dom',pathToFileURL(file).href],
+    '--no-default-browser-check','--user-data-dir='+profile,'--virtual-time-budget=50000','--dump-dom',pathToFileURL(file).href],
     {encoding:'utf8',windowsHide:true,timeout:30000});
   assert.equal(p.status,0,p.error?.message||p.stderr.slice(-300));
   const result=p.stdout.match(/<pre id="results">([^<]+)<\/pre>/)?.[1];
