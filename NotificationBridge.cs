@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 
 internal sealed class NotificationBridge : IDisposable
 {
+    internal const int SlotCount = 24;
     private static readonly Regex CodexPath = new Regex(
         @"\A[A-Z]:\\(?:Program Files\\)?WindowsApps\\(?<package>OpenAI\.Codex_[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+_x64__2p2nqsd0c76g0)\\app\\ChatGPT\.exe\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -274,8 +275,10 @@ internal sealed class NotificationBridge : IDisposable
         generation = 0;
         if (line == null || !line.StartsWith("focus ", StringComparison.Ordinal)) return false;
         string[] args = line.Split(' ');
-        if (args.Length != 4 || args[1].Length != 1 || args[1][0] < '0' || args[1][0] > '2') return false;
-        slot = args[1][0] - '0';
+        if (args.Length != 4 || args[1].Length > 2 || !Digits(args[1]) ||
+            (args[1].Length > 1 && args[1][0] == '0') ||
+            !Int32.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out slot) ||
+            slot >= SlotCount) return false;
         return
             Digits(args[2]) && Int64.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out hwnd) && hwnd > 0 &&
             Digits(args[3]) && Int32.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out generation);

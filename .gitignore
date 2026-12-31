@@ -29,3 +29,6 @@
 !NotificationBridge.cs
 !notification-router.mjs
 !test-notifications.mjs
+!MultiWindow.cs
+!MultiNotify.cs
+!tests/MultiWindowTests.cs

@@ -72,8 +72,11 @@ internal static class BridgeTests
             long hwnd;
             Check(NotificationBridge.TryReadFocus("focus 2 4294967296 9", out slot, out hwnd, out generation) &&
                 slot == 2 && hwnd == 4294967296 && generation == 9, "64-bit window handle");
+            Check(NotificationBridge.TryReadFocus("focus 23 4294967296 9", out slot, out hwnd, out generation) &&
+                slot == 23 && hwnd == 4294967296 && generation == 9, "Eight-window global slot limit");
             foreach (string line in new[] {
-                "Focus 2 100 1", "focus 3 100 1", "focus 00 100 1", "focus 1 -100 1",
+                "Focus 2 100 1", "focus 24 100 1", "focus 03 100 1", "focus 00 100 1",
+                "focus -1 100 1", "focus 1 -100 1",
                 "focus 1 +100 1", "focus 1 0 1", "focus 1 9223372036854775808 1",
                 "focus 2 100 2147483648", "focus 2 100 -1", "focus 1 100 1 extra", "focus 1 100 1\0",
                 "focus  1 100 1", "focus\t1 100 1", "focus 1 100 1 ", "focus 1 100 \u0661"

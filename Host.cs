@@ -155,14 +155,15 @@ public sealed class ChatReader {
    }catch(Exception){return "New chat unavailable";}
  }
  [DllImport("user32.dll")]static extern bool IsIconic(IntPtr h);
- [DllImport("user32.dll")]static extern bool ShowWindowAsync(IntPtr h,int cmd);
+ [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll")]static extern IntPtr GetWindow(IntPtr h,int cmd);
  [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr h);
  public static bool OpenWindow(IntPtr source,Func<bool> stillNeeded){
    ExpandCollapsePattern menu=null;
    try{
      if(!stillNeeded())return false;
-     if(IsIconic(source))ShowWindowAsync(source,9);
-     SetForegroundWindow(source);
+     bool offscreen=IsIconic(source)||IsIconic(GetWindow(source,4))||!IsWindowVisible(source);
+     if(!offscreen)SetForegroundWindow(source);
      System.Threading.Thread.Sleep(180);
      var root=AutomationElement.FromHandle(source);
      var file=root.FindFirst(TreeScope.Descendants,new AndCondition(
@@ -177,7 +178,7 @@ public sealed class ChatReader {
          new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.MenuItem),
          Names("New Window","新建窗口","新窗口","新視窗","新增視窗")));
        object action;
-       if(item==null||item.Current.IsOffscreen||!item.Current.IsEnabled||!item.TryGetCurrentPattern(InvokePattern.Pattern,out action))continue;
+       if(item==null||(!offscreen&&item.Current.IsOffscreen)||!item.Current.IsEnabled||!item.TryGetCurrentPattern(InvokePattern.Pattern,out action))continue;
        if(!stillNeeded())break;
        ((InvokePattern)action).Invoke();
        menu=null;
@@ -871,6 +872,10 @@ partial class Columns:Form {
      L("Choose Single, Split or Triple. Drag a divider to resize the panes. Closing Columns detaches the Codex windows and keeps them open.",
        "选择单栏、双栏或三栏，拖动分隔线调整宽度。关闭 Columns 后，原来的 Codex 窗口会独立显示。",
        "選擇單欄、雙欄或三欄，拖曳分隔線調整寬度。關閉 Columns 後，原本的 Codex 視窗會獨立顯示。"));
+   section(L("More windows","多窗口","多視窗"),
+     L("Select + Window for another independent set of panes. Move it to another monitor or use Alt+Tab. Startup opens one window. Each additional window restores its own layout and chats when you reopen it.",
+       "点击「＋ 新窗口」再开一组独立分栏。可拖到其他显示器或按 Alt+Tab 切换。启动时只打开一个窗口，新增窗口时会恢复对应的布局和会话。",
+       "按「＋ 新視窗」再開一組獨立分欄。可拖曳至其他螢幕或按 Alt+Tab 切換。啟動時只開一個視窗，新增視窗時會恢復對應的配置和對話。"));
    section(L("Account limits","账号额度","帳號額度"),
      L("The title bar shows remaining quota for the account. Hover over it for usage and reset times. A dash means no current reading. Press Ctrl+Shift+Q with the toolbar focused to hide or show quota.",
        "标题栏显示账号剩余额度。悬停查看已用比例和重置倒计时。横线表示暂无读数。焦点在工具栏时按 Ctrl+Shift+Q 隐藏或显示额度。",
@@ -1011,14 +1016,21 @@ partial class Columns:Form {
    newReads[i]=0;keeping[i]=false;failedAt[i]=null;
    remembered[i]=title;
  }
+ int sessionLeft=5000,sessionMiddle=5000;
+ void CaptureSessionRatios(int count,SplitContainer a,SplitContainer b){
+   if(WindowState==FormWindowState.Minimized)return;
+   if(count>1)sessionLeft=Ratio(a);
+   if(count>2)sessionMiddle=Ratio(b);
+ }
  Workspace Snapshot(int count,SplitContainer a,SplitContainer b){
    if(count<1||count>3||remembered.Take(count).Any(s=>s==null))return null;
-   return new Workspace{Name=SessionTag,Count=count,Left=count>1?Ratio(a):5000,
-     Middle=count>2?Ratio(b):5000,Chats=remembered.Select((s,i)=>i<count?s:"").ToArray()};
+   CaptureSessionRatios(count,a,b);
+   return new Workspace{Name=SessionTag,Count=count,Left=sessionLeft,
+     Middle=sessionMiddle,Chats=remembered.Select((s,i)=>i<count?s:"").ToArray()};
  }
  string lastSaved,pending;
  void Checkpoint(string path,int count,SplitContainer a,SplitContainer b,bool flush){
-   if(signedOut||WindowState==FormWindowState.Minimized||(!flush&&menus.Any(x=>x!=null&&x.Busy)))return;
+   if(signedOut||(!flush&&(WindowState==FormWindowState.Minimized||menus.Any(x=>x!=null&&x.Busy))))return;
    var item=Snapshot(count,a,b);
    if(item==null)return;
    string data=item.Pack();
@@ -1187,55 +1199,6 @@ partial class Columns:Form {
  // Keep conversation identifiers and draft checks inside the renderer bridge.
  // The host sends only owned HWNDs, bounds and small state flags, and accepts
  // a focus request only for the very same slot, generation and HWND.
- [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
- void ObserveNotifications(Func<int> count,Action<int> layout){
-    int livePid=0;
-    var json=new System.Web.Script.Serialization.JavaScriptSerializer();
-    var bridge=new NotificationBridge((slot,wanted,session)=>{
-        try{
-            BeginInvoke((Action)delegate{
-                if(closing || signedOut || recovering || !CanReadAccount() || session!=generation ||
-                   slot<0 || slot>=views.Length || !Enabled)return;
-                var h=views[slot];
-                if(h==IntPtr.Zero || h.ToInt64()!=wanted || !Attached(h) || OwnerPid(h)!=livePid)return;
-                if(WindowState==FormWindowState.Minimized)ShowWindow(Handle,9);
-                if(slot>=count())layout(slot+1);
-                if(!Attached(h)||!menus[slot].Visible)return;
-                if(IsIconic(h))ShowWindow(h,4);
-                Activate();
-                SetForegroundWindow(h);
-            });
-        }catch(InvalidOperationException){}
-    });
-    var snapshotTimer=new Timer{Interval=650};
-    Action publish=delegate{
-        if(closing||signedOut||!CanReadAccount()||recovering||!Enabled){
-            livePid=0;bridge.Update(0,null);return;
-        }
-        bool frozen=WindowState==FormWindowState.Minimized;
-        int pid=0;
-        var panes=new List<object>();
-        for(int i=0;i<views.Length;i++){
-            var h=views[i];Rectangle bounds;
-            if(h==IntPtr.Zero||menus[i]==null||GetParent(h)!=Handle||!GetWindowRect(h,out bounds))continue;
-            int owner=OwnerPid(h);
-            if(owner<=0 || pid!=0&&owner!=pid){pid=0;break;}
-            pid=owner;
-            panes.Add(new {
-                slot=i,hwnd=h.ToInt64(),shown=i<count(),blank=onNewChat[i],
-                busy=needsResume[i]||menus[i].Busy||!menus[i].Enabled||menus[i].DroppedDown||opening==i,
-                x=bounds.X,y=bounds.Y,w=bounds.Width-bounds.X,h=bounds.Height-bounds.Y,
-                dpi=GetDpiForWindow(h),frozen=frozen
-            });
-        }
-        livePid=pid;
-        bridge.Update(pid,pid==0?null:json.Serialize(new{generation=generation,panes=panes}));
-    };
-    snapshotTimer.Tick+=delegate{publish();};
-    FormClosing+=delegate{snapshotTimer.Stop();bridge.Dispose();};
-    FormClosed+=delegate{snapshotTimer.Dispose();};
-    publish();snapshotTimer.Start();
- }
  bool closing;
  Action restore=delegate{};
  SplitContainer Split(Control p){
@@ -1264,6 +1227,7 @@ partial class Columns:Form {
    // every prior callback without reading credentials or the saved workspace.
    if(!signedOut)ResetDesktop(false);
    waitForAccount=elapsed.ElapsedMilliseconds+1900;
+   InvalidateNoticeSession();
    sidebarLoad.Arm(waitForAccount,!signedOut);
  }
  void RefreshMenus(){
@@ -1304,6 +1268,9 @@ partial class Columns:Form {
  }
  void ResetDesktop(bool login){
    ClearQuota();
+   InvalidateNoticeSession();
+   FinishOpening();
+   Array.Clear(pendingWindow,0,pendingWindow.Length);
    generation++;names=new string[0];catalog=new ChatCatalog();listBarrier=appliedList=requestNumber;
    waitForAccount=0;sidebarLoad.Arm(elapsed.ElapsedMilliseconds,!login);
    probeVersion++;probing=false;
@@ -1329,6 +1296,22 @@ partial class Columns:Form {
  volatile bool invoked;
  HashSet<IntPtr> priorWindows;
  readonly Stopwatch openClock=new Stopwatch();
+ void FinishOpening(){
+   sequence++;opening=-1;invoked=false;priorWindows=null;
+ }
+ bool AdvanceOpening(int index){
+   if(opening!=index)return false;
+   var fresh=FreshCandidate(openingPid);
+   if(ReservePane(fresh,index)){
+     FinishOpening();
+     nextOpen=recoveryClock.ElapsedMilliseconds+1450;
+     return false;
+   }
+   if(!FramePolicy.OpenExpired(openClock.ElapsedMilliseconds))return false;
+   FinishOpening();
+   openAttempts[index]=3;
+   return true;
+ }
  // Only reconstitute the whole workspace when ALL previous windows are gone.
  // A user closing one pane still has the ordinary per-pane reopen button.
  string desktopPath;
@@ -1359,16 +1342,16 @@ partial class Columns:Form {
  }
  void BeginRecovery(){
    ResetDesktop(false);
-   recovering=true;replacementPid=0;primaryWindow=IntPtr.Zero;epoch++;sequence++;opening=-1;invoked=false;
+   recovering=true;replacementPid=0;primaryWindow=IntPtr.Zero;epoch++;
    probing=false;probeCursor=0;nextProbe=nextOpen=0;
    Array.Clear(pendingWindow,0,3);Array.Clear(openAttempts,0,3);
    for(int n=0;n<3;n++)needsResume[n]=true;
    recoveryClock.Restart();
  }
- bool Eligible(IntPtr h){
+ bool Eligible(IntPtr h,int slot=-1){
    if(h==IntPtr.Zero||!IsWindowVisible(h)||GetParent(h)!=IntPtr.Zero||views.Contains(h))return false;
    int id=OwnerPid(h);
-   return id!=0&&(replacementPid==0||id==replacementPid)&&Valid(h)&&desktopPath!=null&&
+   return id!=0&&(replacementPid==0||id==replacementPid)&&MayTake(h,slot)&&Valid(h)&&desktopPath!=null&&
      SameDesktop(desktopPath,ProcessPath(id));
  }
  // Do not take login windows. A normal chat toolbar or a new-chat editor
@@ -1378,20 +1361,11 @@ partial class Columns:Form {
    if(probing&&now-probeStarted>10000){
      probeVersion++;probing=false;nextProbe=now+1500;
    }
-   if(probing||pendingWindow.Any(x=>x!=IntPtr.Zero)||closing||!CanReadAccount()||WindowState==FormWindowState.Minimized)return;
-   if(now<nextProbe)return;
+   if(probing||HasVisibleReservation()||opening>=0||closing||!CanReadAccount()||WindowState==FormWindowState.Minimized)return;
+   if(OtherOpening()||now<nextProbe)return;
    nextProbe=now+700;
-   var available=AppWindows(replacementPid).Where(Eligible).ToArray();
+   var available=AppWindows(replacementPid).Where(h=>Eligible(h)).ToArray();
    if(available.Length==0)return;
-   // The main window is known to be ready. A new window that it opened
-   // can be attached as soon as it exists, even while its DOM is loading.
-   if(opening>=0&&invoked&&replacementPid!=0&&priorWindows!=null){
-     var fresh=available.Where(x=>!priorWindows.Contains(x)).ToArray();
-     if(fresh.Length==1){
-       pendingWindow[opening]=fresh[0];nextOpen=now+1450;
-       return;
-     }
-   }
    var candidate=available[probeCursor++%available.Length];
    int id=OwnerPid(candidate),round=epoch,session=generation,probe=++probeVersion;
    long ticket=++requestNumber;
@@ -1419,13 +1393,19 @@ partial class Columns:Form {
          if(remembered[n]==title){slot=n;break;}
        }
        if(slot<0)return;
-       if(opening>=0&&needsResume[opening])slot=opening;
+       if(opening>=0||OtherOpening())return;
+       int tag=Mark(candidate);
+       if(tag!=0)slot=(tag-1)%3;
+       if(slot<0||!MayTake(candidate,slot)||!needsResume[slot]||Attached(views[slot])||!ReservePane(candidate,slot))return;
        if(replacementPid==0)primaryWindow=candidate;
        if(info.History!=null)AcceptCatalog(ticket,info.History);
-       replacementPid=id;pendingWindow[slot]=candidate;
+       replacementPid=id;
        nextOpen=recoveryClock.ElapsedMilliseconds+1250;
      });}catch(InvalidOperationException){}
    });
+ }
+ bool HasVisibleReservation(){
+   return Enumerable.Range(0,3).Any(i=>pendingWindow[i]!=IntPtr.Zero&&menus[i]!=null&&menus[i].Visible);
  }
  void RestoreWhenReady(){
    if(closing||WindowState==FormWindowState.Minimized)return;
@@ -1449,23 +1429,20 @@ partial class Columns:Form {
    }
  }
  IntPtr FindReplacement(int pid,Rectangle last,int index){
-   IntPtr best=IntPtr.Zero,fresh=IntPtr.Zero;long min=long.MaxValue;
-   int created=0;
+   if(opening==index)return IntPtr.Zero;
+   IntPtr best=IntPtr.Zero;long min=long.MaxValue;
    foreach(var cand in AppWindows(pid)){
      if(GetParent(cand)!=IntPtr.Zero||!IsWindowVisible(cand)||Array.IndexOf(views,cand)>=0)continue;
+     if(!MayTake(cand,index))continue;
+     if(Mark(cand)==FramePolicy.Tag(WindowIndex,index))return cand;
      Rectangle rect;if(!GetWindowRect(cand,out rect))continue;
-     if(opening>=0&&!priorWindows.Contains(cand)){
-       if(opening!=index)continue;
-       fresh=cand;created++;
-     }
      long diff=Math.Abs(rect.X-last.X)+Math.Abs(rect.Y-last.Y)+Math.Abs(rect.Width-last.Width)+Math.Abs(rect.Height-last.Height);
      if(diff<min && diff<320){min=diff;best=cand;}
    }
-   if(best==IntPtr.Zero&&invoked&&created==1)return fresh;
    return best;
  }
  void Attach(Control p,IntPtr h,int index){
- if(h!=IntPtr.Zero&&(!Valid(h)||GetParent(h)!=IntPtr.Zero))throw new Exception("Window unavailable");
+ if(h!=IntPtr.Zero&&(!Valid(h)||GetParent(h)!=IntPtr.Zero||!FramePolicy.Match(Mark(h),WindowIndex,index,true)))throw new Exception("Window unavailable");
  var panel=new Panel{Dock=DockStyle.Fill,BackColor=Color.Black};
  var box=new PaneMenu{Dock=DockStyle.Top,Font=new Font("Segoe UI",11),DropDownStyle=ComboBoxStyle.DropDownList,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(11,27,17),ForeColor=Color.LightGreen,AccessibleName="Chat "+(index+1)};
  box.CanRefresh=true;
@@ -1552,12 +1529,15 @@ partial class Columns:Form {
  panel.Resize+=delegate{center();};reopen.SizeChanged+=delegate{center();};
  bool retry=false;
  reopen.Click+=delegate{
-   if(closing||opening>=0||GetParent(h)==Handle||!panel.Visible)return;
+   if(closing||opening>=0||pendingWindow[index]!=IntPtr.Zero||GetParent(h)==Handle||
+      !panel.Visible||WindowState==FormWindowState.Minimized)return;
    var owner=Handle;
-   var source=recovering&&Attached(primaryWindow)&&IsWindowVisible(primaryWindow)?primaryWindow:
-     views.FirstOrDefault(x=>Valid(x)&&GetParent(x)==owner&&IsWindowVisible(x));
+   var source=WindowSource();
    if(source==IntPtr.Zero){reopen.Text=L("Open Codex first","先打开 Codex","先開啟 Codex");return;}
-   int sourcePid=OwnerPid(source);
+   var sourceOwner=GetParent(source);
+   int sourceTag=Mark(source);
+   if(sourceOwner==IntPtr.Zero&&sourceTag<=0)return;
+   int sourcePid=OwnerPid(source);openingPid=sourcePid;
    var existing=new HashSet<IntPtr>(AppWindows(sourcePid));
    priorWindows=existing;
    int token=++sequence;
@@ -1566,13 +1546,14 @@ partial class Columns:Form {
    var old=h;
    System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state){
      bool ok=ChatReader.OpenWindow(source,delegate{
-       return opening==index&&sequence==token&&GetParent(source)==owner&&GetParent(old)!=owner&&
+       return opening==index&&sequence==token&&GetParent(source)==sourceOwner&&OwnerPid(source)==sourcePid&&
+         (sourceOwner!=IntPtr.Zero||Mark(source)==sourceTag)&&GetParent(old)!=owner&&
          !AppWindows(sourcePid).Any(x=>!existing.Contains(x)&&IsWindowVisible(x));
      });
      try{BeginInvoke((Action)delegate{
        if(closing||opening!=index||sequence!=token||h!=old)return;
-       if(ok){invoked=true;openClock.Restart();}
-       else{opening=-1;retry=true;nextOpen=recoveryClock.ElapsedMilliseconds+2200;}
+       if(ok)invoked=true;
+       else{FinishOpening();retry=true;nextOpen=recoveryClock.ElapsedMilliseconds+2200;}
      });}catch(InvalidOperationException){}
    });
  };
@@ -1693,7 +1674,7 @@ partial class Columns:Form {
  ShowWindow(h,9);GetWindowRect(h,out r);style=GetWindowLong(h,-16);ex=GetWindowLong(h,-20);
  SetWindowLongPtr(h,-8,Handle);
  if(GetParent(h)!=Handle)throw new Exception("Cannot assign owner");
- Brand(h);
+ Brand(h);MarkPane(h,index);
  views[index]=h;
  }else box.Enabled=false;
  Rectangle last=r;bool hidden=false;
@@ -1733,20 +1714,15 @@ partial class Columns:Form {
        if(result.State==Result.Checking)result.Set(Result.Unconfirmed,result.Target);
        SetLive(index,Live.Unknown);
      }
-     pendingWindow[index]=IntPtr.Zero;
-     if(opening==index){sequence++;opening=-1;invoked=false;nextOpen=recoveryClock.ElapsedMilliseconds+1000;}
    }else if(!closing&&box.Enabled&&!box.Busy&&Attached(h)){SetLive(index,Live.Checking);poll();}
  };
  Move+=delegate{size();};Resize+=delegate{size();};
  var timer=new Timer{Interval=300};
  timer.Tick+=delegate{
    if(closing){timer.Stop();return;}
+   if(AdvanceOpening(index))retry=true;
    RenderLive(index);
    if(!displaySettle.CanArrange(elapsed.ElapsedMilliseconds,WindowState==FormWindowState.Minimized))return;
-   if(!panel.Visible&&WindowState!=FormWindowState.Minimized){
-     pendingWindow[index]=IntPtr.Zero;
-     if(opening==index){sequence++;opening=-1;invoked=false;nextOpen=recoveryClock.ElapsedMilliseconds+1000;}
-   }
    if(!Valid(h)||GetParent(h)!=Handle||OwnerPid(h)!=pid){
      if(panel.Visible&&WindowState!=FormWindowState.Minimized&&!AnyVisibleAttached()&&(!recovering||(replacementPid!=0&&!AppWindows(replacementPid).Any())))
        BeginRecovery();
@@ -1763,29 +1739,29 @@ partial class Columns:Form {
        recovering=true;nextOpen=recoveryClock.ElapsedMilliseconds+1000;
      }
      var next=IntPtr.Zero;
-     if(recovering){
-       if(!panel.Visible)return;
-       if(pendingWindow[index]!=IntPtr.Zero){
-         if(Eligible(pendingWindow[index]))next=pendingWindow[index];
-         pendingWindow[index]=IntPtr.Zero;
-       }
-       if(next==IntPtr.Zero)ScanForDesktop();
-     }else next=FindReplacement(pid,last,index);
+     if(pendingWindow[index]!=IntPtr.Zero){
+       if(Eligible(pendingWindow[index],index))next=pendingWindow[index];
+       pendingWindow[index]=IntPtr.Zero;
+     }
      if(next==IntPtr.Zero){
-       if(opening==index&&openClock.ElapsedMilliseconds>30000){opening=-1;retry=true;openAttempts[index]=3;}
-       bool ready=views.Any(x=>Valid(x)&&GetParent(x)==Handle&&IsWindowVisible(x));
+       if(recovering)ScanForDesktop();
+       else next=FindReplacement(pid,last,index);
+     }
+     if(next==IntPtr.Zero){
+       bool ready=WindowSource()!=IntPtr.Zero;
        reopen.Text=opening==index?L("Opening...","正在打开…","正在開啟…"):!ready?L("Open Codex first","先打开 Codex","先開啟 Codex"):retry?L("Retry opening window","重试打开窗口","重試開啟視窗"):L("Open new window","打开新窗口","開啟新視窗");
        reopen.Enabled=opening<0&&ready;reopen.Visible=true;center();
        if(recovering&&ready&&opening<0&&!probing&&openAttempts[index]<3&&
           !Enumerable.Range(0,index).Any(j=>menus[j]!=null&&menus[j].Visible&&needsResume[j]&&openAttempts[j]<3&&!Attached(views[j]))&&
-          !pendingWindow.Any(x=>x!=IntPtr.Zero)&&recoveryClock.ElapsedMilliseconds>=nextOpen&&
-          WindowState!=FormWindowState.Minimized&&!AppWindows(replacementPid).Any(Eligible)){
+          !HasVisibleReservation()&&recoveryClock.ElapsedMilliseconds>=nextOpen&&
+          WindowState!=FormWindowState.Minimized&&!AppWindows(replacementPid).Any(candidate=>Eligible(candidate))){
          openAttempts[index]++;
          nextOpen=recoveryClock.ElapsedMilliseconds+2000;
          reopen.PerformClick();
        }
        Text="Codex Columns   |   "+L("Waiting for Codex windows","正在等待 Codex 窗口","正在等待 Codex 視窗");return;
      }
+     if(!Valid(next)||GetParent(next)!=IntPtr.Zero||!MayTake(next,index))return;
      int nextPid=OwnerPid(next);
      bool returning=frame.Matches(next,Handle,nextPid);
      h=next;pid=nextPid;views[index]=h;reader=new ChatReader();version++;pollVersion++;reading=false;
@@ -1797,13 +1773,15 @@ partial class Columns:Form {
      if(!returning){GetWindowRect(h,out r);style=GetWindowLong(h,-16);ex=GetWindowLong(h,-20);}
      SetWindowLongPtr(h,-8,Handle);
      if(GetParent(h)!=Handle){views[index]=IntPtr.Zero;return;}
-     if(opening==index){opening=-1;invoked=false;}
+     MarkPane(h,index);
+     if(recovering&&replacementPid==0){replacementPid=pid;primaryWindow=h;}
+     if(opening==index)FinishOpening();
      retry=false;reopen.Visible=false;
      if(!returning)frame=new PaneFrame();
      firstLayout=true;frameDirty=false;
      Brand(h);hidden=false;size();raise();box.Enabled=true;RefreshMenus();poll();
      if(Array.IndexOf(views,IntPtr.Zero)<0){
-       try{File.WriteAllLines("handles.txt",Array.ConvertAll(views,x=>x.ToString()));}catch(IOException){}catch(UnauthorizedAccessException){}
+       try{File.WriteAllLines(FramePolicy.PathFor("handles.txt",WindowIndex),Array.ConvertAll(views,x=>x.ToString()));}catch(IOException){}catch(UnauthorizedAccessException){}
        Text="Codex Columns";
      }
      if(recovering){result.Set(Result.None,null);RestoreWhenReady();}
@@ -1822,7 +1800,15 @@ partial class Columns:Form {
    Environment.ExitCode=ReadSession(SessionFile)==null?1:0;return;
  }
  SetProcessDpiAwarenessContext(new IntPtr(-4));Application.EnableVisualStyles();
- var f=new Columns{Icon=new Icon("MatrixColumns.ico"),Text="Codex Columns",BackColor=Color.FromArgb(3,6,3),Width=1400,Height=820,WindowState=FormWindowState.Maximized};
+ bool test=Array.IndexOf(Environment.GetCommandLineArgs(),"--check")>=0;
+ CreateWindow(0,null,test);
+ if(!test && Groups.Count>0)Application.Run();
+ }
+ static void CreateWindow(int windowIndex,Columns source,bool test){
+ var f=new Columns{WindowIndex=windowIndex,Icon=new Icon("MatrixColumns.ico"),Text="Codex Columns",ShowInTaskbar=true,
+     BackColor=Color.FromArgb(3,6,3),Width=1400,Height=820};
+ string sessionPath=FramePolicy.PathFor(SessionFile,windowIndex);
+ if(!test)f.PreparePlacement(source);
  f.HandleCreated+=delegate{ThemeCaption(f);};
  var a=f.Split(f);var b=f.Split(a.Panel2);
  var header=new Panel{Dock=DockStyle.Top,BackColor=Color.FromArgb(3,6,3),Height=42};
@@ -1830,16 +1816,20 @@ partial class Columns:Form {
  var tasks=new Panel{BackColor=header.BackColor,AccessibleName="Task status"};
  header.Controls.Add(bar);header.Controls.Add(tasks);f.Controls.Add(header);
  var buttons=new Button[3];
- bool test=Array.IndexOf(Environment.GetCommandLineArgs(),"--check")>=0;
- string config=test?"test-layout.txt":"layout.txt";
+ string config=test?"test-layout.txt":FramePolicy.PathFor("layout.txt",windowIndex);
  int paneCount=3;
+ if(windowIndex>=3)f.Padding=new Padding(0,0,0,(windowIndex/3)*12);
+ a.SplitterMoved+=delegate{f.CaptureSessionRatios(paneCount,a,b);};
+ b.SplitterMoved+=delegate{f.CaptureSessionRatios(paneCount,a,b);};
  Action<int> layout=delegate(int count){
    if(count<1||count>3)count=3;
+   f.CaptureSessionRatios(paneCount,a,b);
    paneCount=count;
    a.Panel2Collapsed=count==1;
    b.Panel2Collapsed=count<3;
    if(count>1)a.SplitterDistance=Math.Max(30,(a.Width-a.SplitterWidth*(count-1))/count);
    if(count==3)b.SplitterDistance=Math.Max(30,(b.Width-b.SplitterWidth)/2);
+   f.CaptureSessionRatios(paneCount,a,b);
    for(int j=0;j<3;j++)buttons[j].BackColor=j+1==count?Color.FromArgb(27,99,52):Color.FromArgb(11,27,17);
    try{File.WriteAllText(config,count.ToString());}catch(IOException){}
  };
@@ -1850,8 +1840,8 @@ partial class Columns:Form {
    btn.Click+=delegate{layout(n);};
  }
  string spaces=test?"check-spaces.txt":"workspaces.txt";
- var list=new List<Workspace>();
- if(!test&&File.Exists(spaces))list.AddRange(File.ReadAllLines(spaces).Select(Workspace.Parse).Where(x=>x!=null));
+ var list=SavedWorkspaces;
+ if(!test&&source==null&&File.Exists(spaces))list.AddRange(File.ReadAllLines(spaces).Select(Workspace.Parse).Where(x=>x!=null));
  var locale=new MatrixCombo{Width=118,DropDownStyle=ComboBoxStyle.DropDownList,Font=new Font("Segoe UI",10),AccessibleName="Language"};
  locale.Items.AddRange(new[]{"English","简体中文","繁體中文"});
  var select=new MatrixCombo{Width=180,MaxLength=64,Font=locale.Font,AccessibleName="Workspace",DropDownStyle=ComboBoxStyle.DropDown};
@@ -1865,10 +1855,13 @@ partial class Columns:Form {
  };
  var save=action();var load=action();var remove=action();bar.Controls.Add(locale);
  bar.AutoScroll=true;
+ var newWindow=action();newWindow.Name="NewWindow";newWindow.AccessibleName="New window";
+ bar.Controls.SetChildIndex(newWindow,3);
+ newWindow.Click+=delegate{if(!test)f.OpenGroup();};
  var help=action();help.ForeColor=Color.FromArgb(95,231,180);
  help.Click+=delegate{using(var guide=Guide(f.Icon))guide.ShowDialog(f);};
  f.HelpRequested+=delegate(object sender,HelpEventArgs e){e.Handled=true;help.PerformClick();};
- var actions=buttons.Concat(new[]{save,load,remove,help}).ToArray();
+ var actions=buttons.Concat(new[]{save,load,remove,help,newWindow}).ToArray();
  for(int i=0;i<3;i++){
    int ix=i;
    var cell=f.taskCells[ix]=new TaskCell{Number=(ix+1).ToString()};
@@ -1922,10 +1915,12 @@ partial class Columns:Form {
      select.Width=Math.Max(160,TextRenderer.MeasureText("Workspace name",select.Font).Width+arrow);
      int row=Math.Max(height,Math.Max(select.PreferredHeight,locale.PreferredHeight));
      foreach(var ctl in bar.Controls.Cast<Control>()){
-       int t=3+Math.Max(0,(row-ctl.Height)/2);
+       int t=3+Math.Max(0,(row-ctl.Height)/2)+(windowIndex%3)*6;
        ctl.Margin=new Padding(3,t,3,3);
      }
-     toolHeight=row+6;
+     // Distinct geometry lets the notification router identify overlapping
+     // maximized groups on the same monitor, including after a cold mapping.
+     toolHeight=row+6+(windowIndex%3)*12;
      toolWidth=bar.Controls.Cast<Control>().Sum(x=>x.Width+x.Margin.Horizontal)+4;
    }finally{bar.ResumeLayout(true);}
    placeHeader();
@@ -1938,6 +1933,8 @@ partial class Columns:Form {
    lang=locale.SelectedIndex;
    buttons[0].Text=L("1  Single","1  单栏","1  單欄");buttons[1].Text=L("2  Split","2  双栏","2  雙欄");buttons[2].Text=L("3  Triple","3  三栏","3  三欄");
    save.Text=L("Save","保存","儲存");load.Text=L("Load","还原","還原");remove.Text=L("Delete","删除","刪除");
+   newWindow.Text=L("+ Window","＋ 新窗口","＋ 新視窗");
+   f.hints.SetToolTip(newWindow,L("Open another Columns window","打开另一组分栏","開啟另一組分欄"));
    help.Text=L("?  Help","?  帮助","?  說明");
    f.hints.SetToolTip(help,L("Quick guide  ·  F1","使用指南  ·  F1","使用指南  ·  F1"));
    f.hints.SetToolTip(select,L("Type a workspace name, then Save","输入工作区名称后保存","輸入工作區名稱後儲存"));
@@ -1950,12 +1947,24 @@ partial class Columns:Form {
    foreach(var status in f.results)if(status.Render!=null)status.Render();
  };
  locale.SelectedIndex=language>=0&&language<=2?language:0;
- locale.SelectionChangeCommitted+=delegate{try{File.WriteAllText("language.txt",lang.ToString());}catch(IOException){}};
+ f.setLocale=delegate(int id){if(locale.SelectedIndex!=id)locale.SelectedIndex=id;};
+ locale.SelectionChangeCommitted+=delegate{
+   try{File.WriteAllText("language.txt",lang.ToString());}catch(IOException){}
+   foreach(var group in Groups.ToArray())if(!group.closing)group.setLocale(lang);
+ };
+ f.reloadSpaces=delegate{
+   string value=select.Text;
+   select.Items.Clear();select.Items.AddRange(list.ToArray());select.Text=value;
+ };
  Func<Workspace> selected=()=>list.FirstOrDefault(x=>String.Equals(x.Name,select.Text.Trim(),StringComparison.OrdinalIgnoreCase));
+ Action<Workspace> applyRatios=delegate(Workspace item){
+   if(paneCount>1)ApplyRatio(a,item.Left);
+   if(paneCount>2)ApplyRatio(b,item.Middle);
+   f.sessionLeft=item.Left;f.sessionMiddle=item.Middle;
+   f.CaptureSessionRatios(paneCount,a,b);
+ };
  Action<Workspace> applyLayout=delegate(Workspace item){
-   layout(item.Count);f.PerformLayout();
-   if(item.Count>1)ApplyRatio(a,item.Left);
-   if(item.Count>2)ApplyRatio(b,item.Middle);
+   layout(item.Count);f.PerformLayout();applyRatios(item);
  };
  Func<bool> available=()=>test||!f.menus.Any(m=>m==null||m.Busy||m.DroppedDown);
  Action missing=delegate{f.Text=L("Choose a saved workspace","请选择已保存的工作区","請選擇已儲存的工作區");};
@@ -1968,7 +1977,7 @@ partial class Columns:Form {
    var item=new Workspace{Name=name,Count=paneCount,Left=Ratio(a),Middle=Ratio(b),Chats=f.current.Select((v,i)=>i<paneCount&&ChatReader.IsTitle(v)?v:"").ToArray()};
    var next=list.Where(x=>x!=old).Concat(new[]{item}).ToList();
    try{Store(spaces,next);}catch(Exception e){f.Text=e.Message;return;}
-   list=next;select.Items.Clear();select.Items.AddRange(list.ToArray());select.SelectedItem=item;
+   list.Clear();list.AddRange(next);RefreshSpaces();f.reloadSpaces();select.SelectedItem=item;
    f.Text=L("Saved locally · ","已在本地保存 · ","已儲存於本機 · ")+name;
  };
  load.Click+=delegate{
@@ -1986,7 +1995,7 @@ partial class Columns:Form {
    if(MessageBox.Show(f,L("Delete workspace ","删除工作区 ","刪除工作區 ")+item.Name+"?","Codex Columns",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
    var next=list.Where(x=>x!=item).ToList();
    try{Store(spaces,next);}catch(Exception e){f.Text=e.Message;return;}
-   list=next;select.Items.Remove(item);select.Text="";
+   list.Clear();list.AddRange(next);RefreshSpaces();f.reloadSpaces();select.Text="";
  };
  if(test){
    f.WindowState=FormWindowState.Normal;f.ShowInTaskbar=false;f.Opacity=0;
@@ -2079,14 +2088,18 @@ partial class Columns:Form {
    wasMinimized=false;
  };
  var persist=new Timer{Interval=450};
- persist.Tick+=delegate{if(ready&&!f.closing)f.Checkpoint(SessionFile,paneCount,a,b,false);};
+ persist.Tick+=delegate{if(ready&&!f.closing)f.Checkpoint(sessionPath,paneCount,a,b,false);};
  f.Shown+=delegate{try{
  f.sidebarLoad.Arm(f.elapsed.ElapsedMilliseconds);
  a.SplitterDistance=a.Width/3;b.SplitterDistance=b.Width/2;
  var ps=new[]{a.Panel1,b.Panel1,b.Panel2};
  var args=Environment.GetCommandLineArgs();
- bool reconnect=args.Length==3&&args[1]=="--reconnect";
- if(reconnect){
+ bool reconnect=source!=null || (args.Length==3&&args[1]=="--reconnect");
+ if(source!=null){
+   f.desktopPath=source.desktopPath;
+   f.BeginRecovery();
+   for(int i=0;i<3;i++)f.Attach(ps[i],IntPtr.Zero,i);
+ }else if(reconnect){
    int id=int.Parse(args[2]);
    using(var app=Process.GetProcessById(id)){
      if(app.ProcessName!="ChatGPT")throw new Exception("Not a Codex window");
@@ -2099,30 +2112,40 @@ partial class Columns:Form {
    var ids=File.ReadAllLines("handles.txt");
    for(int i=0;i<3;i++)f.Attach(ps[i],new IntPtr(int.Parse(ids[i])),i);
  }
- var saved=ReadSession(SessionFile);
- if(saved==null){
-   int count=3;if(File.Exists(config))int.TryParse(File.ReadAllText(config),out count);layout(count);
- }else{
+ var saved=ReadSession(sessionPath);
+ int configured=0,restoreTitles;
+ if(File.Exists(config))int.TryParse(File.ReadAllText(config),out configured);
+ int startupCount=FramePolicy.StartupPaneCount(configured,saved==null?0:saved.Count,out restoreTitles);
+ layout(startupCount);
+ if(saved!=null){
    f.lastSaved=saved.Pack();
-   applyLayout(saved);
+   f.PerformLayout();applyRatios(saved);
    // Apply again after WinForms completes its initial DPI and panel layout.
    f.BeginInvoke((Action)delegate{
-     if(f.closing||paneCount!=saved.Count)return;
-     if(paneCount>1)ApplyRatio(a,saved.Left);
-     if(paneCount>2)ApplyRatio(b,saved.Middle);
+     if(f.closing||paneCount!=startupCount)return;
+     applyRatios(saved);
    });
-   for(int i=0;i<saved.Count;i++){
+   for(int i=0;i<restoreTitles;i++){
      f.remembered[i]=saved.Chats[i];
      if(!reconnect)f.menus[i].ResumeLast(saved.Chats[i]);
    }
  }
  ready=true;persist.Start();f.StartQuota();f.ObserveNotifications(()=>paneCount,layout);
- }catch(Exception e){File.WriteAllText("error.log",e.Message);f.Close();}};
+ }catch(Exception e){try{File.WriteAllText(FramePolicy.PathFor("error.log",windowIndex),e.Message);}catch(IOException){}
+ f.Close();}};
  f.FormClosing+=delegate{
    f.StopQuota();
-   f.closing=true;f.opening=-1;persist.Stop();
-   try{if(ready)f.Checkpoint(SessionFile,paneCount,a,b,true);}
+   f.closing=true;f.FinishOpening();persist.Stop();
+   try{if(ready)f.Checkpoint(sessionPath,paneCount,a,b,true);}
    finally{f.restore();}
- };Application.Run(f);persist.Dispose();
+ };
+ f.FormClosed+=delegate{
+   persist.Dispose();
+   Groups.Remove(f);
+   if(Groups.Count==0)Application.ExitThread();
+ };
+ Groups.Add(f);
+ f.Show();
+
  }
 }

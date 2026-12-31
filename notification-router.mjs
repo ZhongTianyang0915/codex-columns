@@ -19,27 +19,41 @@ export function isNotice(data) {
 
 export function parseFrame(line) {
     try {
-        if(typeof line!=='string'||line.length>4096)return null;
+        if(typeof line!=='string'||line.length>8192)return null;
         const frame=JSON.parse(line),{panes,generation}=frame;
-        if(!Number.isInteger(generation)||generation<0||!Array.isArray(panes)||!panes.length||panes.length>3)return null;
+        if(!Number.isInteger(generation)||generation<0||generation>2147483647||
+           !Array.isArray(panes)||!panes.length||panes.length>24)return null;
         if(new Set(panes.map(p=>p.hwnd)).size!==panes.length ||new Set(panes.map(p=>p.slot)).size!==panes.length)return null;
+        // An already running single-window host can restart its Node worker
+        // after the new files are installed and before the host restarts.
+        const legacy=panes.every(p=>!Object.hasOwn(p,'stamp')&&!Object.hasOwn(p,'rightmost'));
+        const last=legacy ? Math.max(...panes.filter(p=>p.shown).map(p=>p.slot)) : -1;
         for(const p of panes){
-            if(![p.slot,p.hwnd,p.x,p.y,p.w,p.h,p.dpi].every(Number.isSafeInteger)||
-               p.slot<0||p.slot>2||p.hwnd<=0||p.dpi<48||p.dpi>960||
-               ![p.shown,p.blank,p.busy].every(x=>typeof x==='boolean'))return null;
+            if(legacy){
+                if(p.slot>=3)return null;
+                p.stamp=generation+1;
+                p.rightmost=p.shown&&p.slot===last;
+            }
+            if(![p.slot,p.stamp,p.hwnd,p.x,p.y,p.w,p.h,p.dpi].every(Number.isSafeInteger)||
+               p.slot<0||p.slot>=24||p.stamp<1||p.hwnd<=0||p.dpi<48||p.dpi>960||
+               ![p.shown,p.rightmost,p.blank,p.busy].every(x=>typeof x==='boolean')||p.rightmost&&!p.shown)return null;
         }
         return frame;
     }catch{return null}
 }
 export function choose(rows,id,source) {
     const ordered=rows.slice().sort((a,b)=>a.slot-b.slot);
+    const window=Math.floor(source/3);
+    const local=p=>Math.floor(p.slot/3)===window;
     const same=ordered.filter(p=>p.id===id);
-    if(same.length)return same.find(p=>p.slot===source)||same.find(p=>p.shown)||same[0];
+    if(same.length)return same.find(p=>p.slot===source)||same.find(p=>local(p)&&p.shown)||
+        same.find(local)||same.find(p=>p.shown)||same[0];
     const visible=ordered.filter(p=>p.shown);
-    const empty=visible.find(p=>!p.busy && p.blank && p.empty && !p.id);
+    const blanks=visible.filter(p=>!p.busy && p.blank && p.empty && !p.id);
+    const empty=blanks.find(local)||blanks[0];
     if(empty)return empty;
-    const last=visible.at(-1);
-    return last && !last.busy ? last : undefined;
+    const last=visible.filter(local).at(-1);
+    return last?.rightmost && !last.busy && last.canOverwrite ? last : undefined;
 }
 
 // Match an owned window to its renderer. A remembered pair is useful when
@@ -49,32 +63,75 @@ export function locate(panes,pages,previous) {
     const near=(a,b)=>Math.abs(a-b)<=4;
     const fits=(p,q,scale)=>near(q.w*scale,p.w)&&near(q.h*scale,p.h);
     function bind(p,q){if(q&&!used.has(q.id)){result.set(p.hwnd,q.id);used.add(q.id)}}
-    for(const p of panes.slice().sort((a,b)=>Number(b.shown)-Number(a.shown))){
-        if(p.w<80||p.h<80)continue;
+    const matches=p=>{
+        if(p.w<80||p.h<80||p.frozen)return [];
         const scale=p.dpi/96;
-        const options=pages.filter(q=>fits(p,q,scale)&&near(q.x*scale,p.x)&&near(q.y*scale,p.y));
-        if(options.length===1&&(!previous.has(p.hwnd)||p.shown||previous.get(p.hwnd)===options[0].id))bind(p,options[0]);
-    }
-    // Mixed DPI desktops can offset the screen origin. Require an unambiguous
-    // match of all three widths, heights and relative positions in that case.
-    if(pages.length===3 && panes.length===3 && panes.every(p=>p.shown&&p.w>=80&&p.h>=80)){
-        const a=panes.slice().sort((l,r)=>l.x-r.x),b=pages.slice().sort((l,r)=>l.x-r.x);
-        const s=a[0].dpi/96;
-        if(a.every((p,i)=>p.dpi===a[0].dpi && fits(p,b[i],s) &&
-            near((b[i].x-b[0].x)*s,p.x-a[0].x) && near((b[i].y-b[0].y)*s,p.y-a[0].y) &&
-            (!i||b[i].x>=b[i-1].x+b[i-1].w-3) &&
-            (!result.has(p.hwnd)||result.get(p.hwnd)===b[i].id)))a.forEach((p,i)=>bind(p,b[i]));
-    }
+        return pages.filter(q=>fits(p,q,scale)&&near(q.x*scale,p.x)&&near(q.y*scale,p.y));
+    };
+    const shown=panes.filter(p=>p.shown&&!p.frozen),hidden=panes.filter(p=>!shown.includes(p));
+    const possible=new Map(panes.map(p=>[p,matches(p)]));
+    const claimed=(group,q)=>group.filter(p=>!result.has(p.hwnd)&&possible.get(p).includes(q)).length;
+    // Keep a previously verified HWND/renderer pair while its renderer still
+    // fits, even if a second window moves onto the same screen coordinates.
     for(const p of panes){
-        if(result.has(p.hwnd))continue;
         const old=pages.find(q=>q.id===previous.get(p.hwnd));
-        if(old && (!p.shown||p.frozen))bind(p,old);
+        const options=possible.get(p);
+        if(!old)continue;
+        const noAbsoluteMatch=options.length===0 && claimed(shown,old)===0;
+        if(options.includes(old) || noAbsoluteMatch&&(hidden.includes(p)||fits(p,old,p.dpi/96)))bind(p,old);
+    }
+    for(const p of shown){
+        if(result.has(p.hwnd))continue;
+        const options=possible.get(p).filter(q=>!used.has(q.id));
+        if(options.length===1 && claimed(shown,options[0])===1)bind(p,options[0]);
+    }
+    // Mixed-DPI monitors can disagree on absolute screen coordinates. Match a
+    // whole window with two or three visible panes by a common translation,
+    // preserving known pairs and
+    // declining any relative match that another window could also claim.
+    const groups=new Map();
+    for(const p of shown){
+        const index=Math.floor(p.slot/3);
+        if(!groups.has(index))groups.set(index,[]);
+        groups.get(index).push(p);
+    }
+    const proposals=[];
+    for(const group of groups.values()){
+        if(group.length<2 || group.every(p=>result.has(p.hwnd)) ||
+           group.some(p=>p.dpi!==group[0].dpi || p.w<80 || p.h<80))continue;
+        group.sort((a,b)=>a.x-b.x);
+        if(group.some((p,i)=>i>0&&p.x<group[i-1].x+group[i-1].w-4))continue;
+        const start=group[0],scale=start.dpi/96;
+        const candidates=group.map(p=>pages.filter(q=>fits(p,q,scale) &&
+            (result.has(p.hwnd) ? result.get(p.hwnd)===q.id : !used.has(q.id))));
+        const matches=[];
+        for(const anchor of candidates[0]){
+            const rows=candidates.slice(1).map((options,i)=>options.filter(q=>
+                near((q.x-anchor.x)*scale,group[i+1].x-start.x)&&
+                near((q.y-anchor.y)*scale,group[i+1].y-start.y)));
+            if(rows.every(row=>row.length>0))matches.push([[anchor],...rows]);
+        }
+        if(matches.length)proposals.push({group,matches});
+    }
+    for(const proposal of proposals){
+        const {group,matches}=proposal;
+        if(matches.length!==1 || matches[0].some(row=>row.length!==1))continue;
+        const panesForPages=matches[0].map(row=>row[0]);
+        if(proposals.some(other=>other!==proposal && other.matches.some(match=>
+            match.some(row=>row.some(q=>panesForPages.includes(q))))))continue;
+        group.forEach((p,i)=>bind(p,panesForPages[i]));
+    }
+    for(const p of hidden){
+        if(result.has(p.hwnd))continue;
+        const options=possible.get(p).filter(q=>!used.has(q.id));
+        if(options.length===1 && claimed(shown,options[0])===0 && claimed(hidden,options[0])===1 &&
+           (!previous.has(p.hwnd)||previous.get(p.hwnd)===options[0].id))bind(p,options[0]);
     }
     return result;
 }
 
 // This function is serialized into each verified, attached main view.
-export function install(binding,accept) {
+export function install(binding,lease,accept) {
     const key=Symbol.for('codex-columns.notification.v1');
     const old=window[key];
     if(old?.binding===binding){old.renew();return true}
@@ -94,7 +151,7 @@ export function install(binding,accept) {
         const hit=pending.get(seq);
         if(!hit)return false;
         clearTimeout(hit.timer);pending.delete(seq);
-        if(fallback)native(hit.data);
+        if(fallback && Date.now()<=expires && snapshot().canOverwrite)native(hit.data);
         return true;
     }
     function dispatch(e){
@@ -102,12 +159,13 @@ export function install(binding,accept) {
            e.source!==window||e.origin!==location.origin||e.isTrusted||!accept(e.data)||
            typeof window[binding]!=='function')return Reflect.apply(original,this,arguments);
         const seq=++serial,data=e.data;
-        const timer=setTimeout(()=>end(seq,true),3500);
+        // Only the controller can authorize fallback from a current host frame.
+        const timer=setTimeout(()=>end(seq,false),3500);
         pending.set(seq,{timer,data});
         try{
-            window[binding](JSON.stringify({seq,id:data.notificationThread.conversationId}));
+            window[binding](JSON.stringify({seq,lease,id:data.notificationThread.conversationId}));
             return true;
-        } catch {end(seq,false);return Reflect.apply(original,this,arguments)}
+        } catch {end(seq,false);return true}
     }
     function snapshot(){
         const page=document.querySelector('[data-app-shell-active-page="true"]')||document;
@@ -122,7 +180,7 @@ export function install(binding,accept) {
         const editor=page.querySelector('[data-codex-composer][contenteditable="true"]');
         const area=editor?.closest('[data-codex-composer-root]')||page;
         // Send only presence flags. Neither typed content nor attachments leave the view.
-        const empty=!!editor && !actual && !id && !page.querySelector('[data-turn-key]') &&
+        const canOverwrite=!!editor &&
             !editor.closest('[hidden],[inert],[aria-hidden="true"]') &&
             !editor.textContent.trim() && !editor.querySelector('img,[contenteditable="false"]') &&
             !area.querySelector('[data-composer-attachment-pill],[data-attachment-thumbnail-source],'+
@@ -130,9 +188,10 @@ export function install(binding,accept) {
                 '[data-composer-attachments]:not([hidden]):not([inert]):not(:empty),'+
                 '[data-visible-attachments]:not([data-visible-attachments="0"]):not([data-visible-attachments="false"]),'+
                 'input[type="file"][data-uploading]');
-        return {id:actual,empty};
+        const empty=canOverwrite && !actual && !id && !page.querySelector('[data-turn-key]');
+        return {id:actual,empty,canOverwrite,lease};
     }
-    const api={binding,snapshot,end,
+    const api={binding,lease,snapshot,end,
         renew(){
             expires=Date.now()+6500;
             clearTimeout(expiry);expiry=setTimeout(()=>api.dispose(),6900);
@@ -142,7 +201,7 @@ export function install(binding,accept) {
             if(Date.now()>expires)return false;
             const view=snapshot();
             if(view.id===id)return true;
-            if(view.id!==expected||empty&&!view.empty)return false;
+            if(view.id!==expected||!view.canOverwrite||empty&&!view.empty)return false;
             const data={type:'navigate-to-route',path:'/local/'+id,notificationThread:{hostId:'local',conversationId:id}};
             if(!accept(data))return false;
             native(data);return true;
@@ -153,7 +212,7 @@ export function install(binding,accept) {
                 if(descriptor)Object.defineProperty(window,'dispatchEvent',descriptor);
                 else delete window.dispatchEvent;
             }
-            for(const seq of [...pending.keys()])end(seq,true);
+            for(const seq of [...pending.keys()])end(seq,false);
             if(window[key]===api)delete window[key];
         }};
     Object.defineProperty(window,'dispatchEvent',{configurable:true,writable:true,value:dispatch});
@@ -173,20 +232,36 @@ export class Controller {
     constructor(focus) {
         this.focus=focus;this.mapping=new Map();this.clients=new Map();
         this.frame=null;this.at=0;this.queue=Promise.resolve();this.reserved=new Map();
+        this.remembered=new Map();this.revision=0;
     }
     update(frame){
-        if(!frame || frame.generation!==this.frame?.generation){
-            this.mapping.clear();this.reserved.clear();
+        const previous=this.frame;
+        const continuous=frame && this.recent();
+        const same=(p,q)=>p.slot===q.slot && p.hwnd===q.hwnd && p.stamp===q.stamp;
+        if(!continuous || frame.generation!==previous.generation ||
+           frame.panes.length!==previous.panes.length ||
+           frame.panes.some(p=>!previous.panes.some(q=>same(p,q)))){
+            this.revision++;
+            if(continuous){
+                this.remembered=new Map([...this.remembered].filter(([hwnd])=>
+                    frame.panes.some(p=>p.hwnd===hwnd && previous.panes.some(q=>same(p,q)))));
+            }else this.remembered.clear();
+            this.mapping=new Map();this.reserved.clear();
         }
-        if(frame){
-            const active=new Set(frame.panes.map(p=>p.hwnd));
-            for(const handle of this.mapping.keys())if(!active.has(handle))this.mapping.delete(handle);
+        else if(frame.panes.some(p=>{
+            const q=previous.panes.find(q=>q.slot===p.slot);
+            return (p.shown&&!p.frozen || q.shown&&!q.frozen) &&
+                ['shown','frozen','x','y','w','h','dpi'].some(key=>p[key]!==q[key]);
+        })){
+            // Windows can move onto each other between CDP geometry reads.
+            this.revision++;
+            this.mapping=new Map();
         }
         this.frame=frame;this.at=tick();
     }
     recent(){return this.frame && tick()-this.at<2800}
     async synchronize(){
-        const frame=this.frame;
+        const revision=this.revision;
         if(!this.recent())return;
         const clients=[...this.clients.values()];
         const pages=(await Promise.all(clients.map(async peer=>{
@@ -195,57 +270,107 @@ export class Controller {
                 if([box?.x,box?.y,box?.w,box?.h].every(Number.isFinite))return {...box,id:peer.id};
             }catch{}
         }))).filter(Boolean);
-        if(!this.recent() || frame.generation!==this.frame.generation ||
-           frame.panes.some(p=>!this.frame.panes.some(q=>q.slot===p.slot&&q.hwnd===p.hwnd)))return;
-        this.mapping=locate(this.frame.panes,pages,this.mapping);
+        if(!this.recent() || revision!==this.revision)return;
+        this.mapping=locate(this.frame.panes,pages,this.remembered);
+        this.remembered=new Map(this.mapping);
         const assigned=new Set(this.mapping.values());
         await Promise.all(clients.map(async p=>{
             if(assigned.has(p.id))await p.renew();
             else await p.disarm();
         }));
     }
-    enqueue(origin,seq,id){
-        const frame=this.frame;
+    enqueue(origin,seq,id,lease){
+        const revision=this.revision;
+        const first=this.frame?.panes.find(p=>this.mapping.get(p.hwnd)===origin.id);
         const started=tick();
-        this.queue=this.queue.then(async()=>{
-            let ok=false;
+        const inWindow=p=>Math.floor(p.slot/3)===Math.floor(first.slot/3);
+        const current=(pane,page)=>this.frame?.panes.find(p=>p.slot===pane.slot && p.hwnd===pane.hwnd &&
+            this.mapping.get(p.hwnd)===page.id && this.clients.get(page.id)===page);
+        const valid=()=>this.recent() && revision===this.revision && current(first,origin);
+        const evaluate=(page,lease,expression)=>page.evaluate(key+'?.lease==='+serialize(lease)+' && '+key+'.'+expression);
+        const snapshot=async pane=>{
+            const page=this.clients.get(this.mapping.get(pane.hwnd));
+            if(!page)return null;
             try{
-                if(!this.recent() || !frame || frame.generation!==this.frame.generation || tick()-started>1500)return;
-                const ticket=frame.generation;
-                const rows=await Promise.all(this.frame.panes.map(async pane=>{
-                    const page=this.clients.get(this.mapping.get(pane.hwnd));
-                    if(!page)return {...pane,busy:true};
-                    const view=await page.evaluate(key+'?.snapshot()');
-                    if(!view || view.id!=null && !validId(view.id))return {...pane,busy:true};
-                    const held=this.reserved.get(page.id);
-                    const reserved=held && tick()<held.until && held.id!==view.id;
-                    if(!reserved)this.reserved.delete(page.id);
-                    return {...pane,page,id:reserved?held.id:view.id,observed:view.id,
-                        empty:!reserved && view.empty===true};
-                }));
-                const first=rows.find(row=>row.page===origin);
-                if(!first)return;
-                const target=choose(rows,id,first.slot);
-                if(!target?.page || target.busy && target.id!==id || tick()-started>2000)return;
-                if(!await origin.evaluate(key+'?.valid('+seq+','+serialize(id)+')'))return;
-                if(!this.recent() || this.frame.generation!==ticket || tick()-started>2200)return;
-                const current=this.frame.panes.find(p=>p.hwnd===target.hwnd && p.slot===target.slot);
-                if(!current || this.mapping.get(current.hwnd)!==target.page.id ||
-                   current.shown!==target.shown || current.busy && target.id!==id)return;
+                const view=await page.evaluate(key+'?.snapshot()');
+                if(view && validId(view.lease) && (view.id==null || validId(view.id)))return {page,view};
+            }catch{}
+            return null;
+        };
+        const readRows=excluded=>Promise.all(this.frame.panes.map(async pane=>{
+            const state=pane.slot===excluded ? null : await snapshot(pane);
+            if(!state)return {...pane,busy:true};
+            const {page,view}=state;
+            const held=this.reserved.get(page.id);
+            const reserved=held && tick()<held.until && held.id!==view.id;
+            if(!reserved)this.reserved.delete(page.id);
+            return {...pane,page,lease:view.lease,id:reserved?held.id:view.id,observed:view.id,
+                empty:!reserved && view.empty===true,canOverwrite:!reserved && view.canOverwrite===true};
+        }));
+        this.queue=this.queue.then(async()=>{
+            let fallback=false;
+            try{
+                if(!first || !valid() || tick()-started>1500)return;
+                const ticket=this.frame.generation;
+                let target,live,excluded=-1;
+                for(let attempt=0;attempt<2;attempt++){
+                    if(!valid() || tick()-started>2000)return;
+                    const rows=await readRows(excluded);
+                    const source=rows.find(p=>p.slot===first.slot);
+                    fallback=attempt===0 && source.lease===lease && source.canOverwrite && !source.busy &&
+                        rows.some(p=>inWindow(p)&&p.rightmost&&p.canOverwrite&&!p.busy);
+                    target=choose(rows,id,first.slot);
+                    if(!target?.page || target.busy && target.id!==id || tick()-started>2000)return;
+                    if(target.id===id)fallback=false;
+                    if(!await evaluate(origin,lease,'valid('+seq+','+serialize(id)+')'))return;
+                    if(!valid() || tick()-started>2200)return;
+                    live=current(target,target.page);
+                    if(!live || live.shown!==target.shown || live.busy && target.id!==id)return;
+                    if(target.id!==id)break;
+                    const observed=await evaluate(target.page,target.lease,'snapshot()');
+                    if(!valid() || !current(target,target.page) || !observed || tick()-started>2200)return;
+                    if(observed.id===id)break;
+                    if(attempt===1)return;
+                    // This pane now belongs to the user's new selection.
+                    // Take one fresh look for a different eligible pane.
+                    excluded=target.slot;
+                }
                 if(target.id!==id) {
-                    const args=[id,target.observed??null,!!(target.empty&&target.blank)];
-                    const accepted=await target.page.evaluate(key+'?.deliver(...'+serialize(args)+')');
-                    if(!accepted)return;
+                    const empty=!!(target.empty&&target.blank);
+                    if(empty ? !live.blank : !live.rightmost)return;
+                    const args=[id,target.observed??null,empty];
+                    const canForward=fallback;
+                    fallback=false;
+                    const accepted=await evaluate(target.page,target.lease,'deliver(...'+serialize(args)+')');
+                    if(accepted!==true){
+                        // After a lost CDP reply the target may already have
+                        // navigated. Replay only if it explicitly declined.
+                        fallback=accepted===false && canForward;
+                        return;
+                    }
                     const hold={id,until:tick()+2300};
                     this.reserved.set(target.page.id,hold);
                     setTimeout(()=>{if(this.reserved.get(target.page.id)===hold)this.reserved.delete(target.page.id)},2400).unref?.();
                 }
-                ok=true;
                 // The desktop also activates the original notification owner.
                 // Allow its activation to finish before focusing the chosen pane.
-                if(this.frame?.generation===ticket)this.focus(target.slot,target.hwnd,ticket);
+                if(valid() && current(target,target.page))this.focus(target.slot,target.hwnd,ticket);
             }catch{}finally{
-                try{await origin.evaluate(key+'?.end('+seq+','+(!ok)+')')}catch{}
+                let forward=false;
+                if(first && fallback && valid() && tick()-started<2200){
+                    // Let the host publish again so a sign-out or account
+                    // change is observed before any native replay.
+                    const last=this.at,deadline=tick()+800;
+                    while(this.at===last && valid() && tick()<deadline)await wait(40);
+                    if(this.at!==last && valid() && tick()-started<2700){
+                        const right=this.frame.panes.find(p=>inWindow(p)&&p.rightmost);
+                        const state=right&&!right.busy ? await snapshot(right) : null;
+                        const source=valid(),live=state&&current(right,state.page);
+                        forward=state?.view.canOverwrite===true && !!source && !source.busy &&
+                            !!live?.rightmost && !live.busy && tick()-started<3200;
+                    }
+                }
+                try{await evaluate(origin,lease,'end('+seq+','+forward+')')}catch{}
             }
         }).catch(()=>{});
         return this.queue;
@@ -267,10 +392,10 @@ export class Peer {
     receive(raw){
         let e;try{e=JSON.parse(raw)}catch{return}
         if(e.method==='Runtime.bindingCalled' && e.params?.name===this.binding && this.attached){
-            if(typeof e.params.payload!=='string'||e.params.payload.length>160)return;
+            if(typeof e.params.payload!=='string'||e.params.payload.length>200)return;
             let request;try{request=JSON.parse(e.params.payload)}catch{return}
-            if(!Number.isSafeInteger(request?.seq)||request.seq<1||!validId(request?.id))return;
-            this.controller.enqueue(this,request.seq,request.id);return;
+            if(!Number.isSafeInteger(request?.seq)||request.seq<1||!validId(request?.id)||!validId(request?.lease))return;
+            this.controller.enqueue(this,request.seq,request.id,request.lease);return;
         }
         const op=this.pending.get(e.id);
         if(!op)return;
@@ -299,7 +424,7 @@ export class Peer {
             }
             if(this.attached && await this.evaluate(key+'?.binding==='+serialize(this.binding)+' && ('+key+'.renew(),true)'))return;
             const code='self===top && location.href.startsWith("app://-/index.html") && !!document.body && ('+
-                install.toString()+')('+serialize(this.binding)+','+isNotice.toString()+')';
+                install.toString()+')('+serialize(this.binding)+','+serialize(randomUUID())+','+isNotice.toString()+')';
             this.attached=await this.evaluate(code)===true;
         }catch{}
     }

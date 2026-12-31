@@ -4,7 +4,7 @@
 
 ## English
 
-Keep up to three Codex chats side by side. Follow a running task in one pane, ask a question in another and keep a third conversation open for reference. Drag the dividers to adjust the widths. Columns remembers where you left off.
+Keep up to three Codex chats side by side in each window. Follow a running task in one pane, ask a question in another and keep a third conversation open for reference. Drag the dividers to adjust the widths. Columns remembers where you left off.
 
 [〔↓ Download the latest Windows release〕](https://github.com/ZhongTianyang0915/codex-columns/releases/latest)
 
@@ -58,11 +58,17 @@ Columns infers status from the desktop controls. Their labels can vary by app ve
 ## Start in one click
 
 1. Use Windows 11 x64 with the Microsoft Store Codex desktop app, Windows PowerShell 5.1 and the .NET Framework x64 compiler. No administrator privileges or separate .NET SDK are required.
-2. Download **codex-columns-v4.8.1.zip** from the release assets and extract the entire folder. Open **CodexColumns.exe**. The first launch builds the window manager locally. To upgrade, close the previous Columns frame first. You can keep Codex open.
+2. Download **codex-columns-v5.0.0.zip** from the release assets and extract the entire folder. Open **CodexColumns.exe**. The first launch builds the window manager locally. To upgrade, close the previous Columns frame first. You can keep Codex open.
 3. Sign in if prompted and open the Codex chat view. The launcher starts Codex if needed, reuses open windows and brings an existing Columns frame forward. Keep Columns open while the remaining panes load.
 4. Expand the groups you use in the native Codex sidebar. Pick a title above a pane or choose **＋ New chat**. Choose **Refresh from sidebar** at the bottom of the menu after renaming or removing a chat.
 
 Use the language selector at the top of Columns to choose **English**, **简体中文** or **繁體中文** (Traditional Chinese for Taiwan). Click **? Help** or press **F1** with the Columns toolbar focused for a quick guide in the selected language. Close the Columns frame to detach the windows. Quit Codex separately.
+
+## Open a second set of panes
+
+Click **+ Window**, then choose **Triple** in each window for six conversations. Columns opens one window at startup. Additional windows use an unused monitor when available, or the current monitor. Drag a window to another display or press **Alt+Tab** to switch. Each window has its own number, pane count, divider positions and recent conversations. Its files include `last-session-2.txt`, `layout-2.txt` and `monitor-2.txt` for window 2. Reopening a window reuses the first free number and its saved setup, including the last monitor if still connected. Up to eight Columns windows can be open.
+
+Closing one frame releases its Codex windows without closing chats. Other frames stay open. Named workspaces remain shared. Each additional pane uses a separate Codex desktop window, so memory use increases. Let the panes finish connecting before switching accounts.
 
 ## Chat menus and taskbar buttons
 
@@ -70,11 +76,11 @@ The menu follows the order of the expanded groups in your Codex sidebar. The lef
 
 After startup, sign-in or a window reconnect, Columns waits for the chat view and reads titles from expanded sidebar groups. All panes share the result. If needed, one pane briefly opens its sidebar and closes it again. Loading retries are limited. If a title is still missing, expand its group and choose **Refresh from sidebar**. A refresh does not select a chat.
 
-Attached panes share the Columns taskbar button. If Codex gives a pane its own button again, Columns removes the duplicate while it owns that pane. Standalone windows and the notification area icon are unaffected.
+Each Columns window groups its own panes under its taskbar button. If Codex gives a pane its own button again, Columns removes the duplicate while it owns that pane. Standalone windows and the notification area icon are unaffected.
 
 ## Where notification clicks open
 
-Start Codex through **Protect.cmd** or **Matrix** to use notification routing. For a recognized local Codex thread notification, Columns focuses the existing pane without reloading the chat. If that pane was collapsed, Columns reveals it. For a new destination, it picks the first empty visible New chat pane from left to right. If none are empty, it opens the conversation in the rightmost visible pane. A composer with a draft or an attachment does not count as empty. The rightmost pane is still the fallback.
+Start Codex through **Protect.cmd** or **Matrix** for notification routing. An open conversation stays in its original window and pane, even if that pane is collapsed. Otherwise, Columns checks the window that received the notification for a visible empty pane, then checks other windows. When no pane is empty, it checks the rightmost visible pane in the receiving window. Drafts and attachments are protected. If there is no safe destination, open the conversation from the sidebar.
 
 This integration uses the existing verified loopback session and a local Node.js helper. It handles only the desktop app's local thread notification navigation. The renderer checks draft presence locally. The helper uses thread IDs in memory and does not save notification bodies or message content. Sidebar and menu selection stay manual. A regular unprotected launch, unsupported links or an unrecognized window keep the desktop app's normal behavior. Tests use simulated notification events.
 
@@ -113,13 +119,13 @@ The sidebar menu uses the latest observed list and currently open titles. It cle
 
 The runtime and its data are in `%LOCALAPPDATA%\CodexColumnsPublic`. Session and workspace files still share one Windows profile across Codex accounts. Base64-encoded titles are readable. Columns does not save chat messages, draft content or credentials.
 
-Close Columns before clearing files. You can remove a leftover `names.txt` from older releases. Remove `last-session.txt` to forget automatic resume, or `workspaces.txt` to discard all named workspaces. To uninstall, close the frame and remove the extracted folder and runtime folder. This is an independent utility. Desktop app changes can affect window and sidebar detection.
+Close Columns before clearing files. You can remove a leftover `names.txt` from older releases. Remove `last-session.txt` and numbered `last-session-*.txt` files to forget automatic resume, or `workspaces.txt` to discard all named workspaces. To uninstall, close the frame and remove the extracted folder and runtime folder. This is an independent utility. Desktop app changes can affect window and sidebar detection.
 
 ---
 
 ## 简体中文
 
-在 Windows 11 上并排使用最多三个 Codex 会话。可以在一栏跟踪正在运行的任务，在另一栏提问，第三栏保留会话供参考。拖动分隔线调整宽度，Columns 会记住上次的布局和会话。
+每个窗口最多并排显示三个 Codex 会话。可以在一栏跟踪正在运行的任务，在另一栏提问，第三栏保留会话供参考。拖动分隔线调整宽度，Columns 会记住上次的布局和会话。
 
 [〔↓ 下载 Windows 最新发行版〕](https://github.com/ZhongTianyang0915/codex-columns/releases/latest)
 
@@ -170,11 +176,17 @@ Close Columns before clearing files. You can remove a leftover `names.txt` from 
 ### 一键启动
 
 1. 需要 Windows 11 x64、微软商店版 Codex、Windows PowerShell 5.1 和 .NET Framework 64 位 C# 编译器。无需管理员权限或另装 .NET SDK。
-2. 在发行版附件中下载 **codex-columns-v4.8.1.zip**，完整解压并双击 **CodexColumns.exe**。首次启动会在本机编译分栏程序。升级前先关闭旧版 Columns 外框，可保留 Codex 窗口。
+2. 在发行版附件中下载 **codex-columns-v5.0.0.zip**，完整解压并双击 **CodexColumns.exe**。首次启动会在本机编译分栏程序。升级前先关闭旧版 Columns 外框，可保留 Codex 窗口。
 3. 按提示登录并进入 Codex 聊天界面。启动器会按需打开 Codex、复用已有窗口或将现有分栏置于前台。请等待其余栏位加载。
 4. 在 Codex 侧栏展开常用分组。点击每栏顶部的菜单选择标题或「＋ 新聊天」。会话改名或删除后，可点击菜单底部的「从侧栏刷新」。
 
 在 Columns 顶部的语言菜单中选择 **English**、**简体中文**或**繁體中文**（台湾）。点击工具栏的 **? 帮助**，或在工具栏获得焦点时按 **F1**，即可查看当前语言的快速指南。关闭 Columns 外框后，各 Codex 窗口独立显示。如需退出 Codex，请单独关闭它。
+
+### 同时打开两组三栏
+
+点击 **＋ 新窗口**，在两个窗口中分别选择 **三栏**，即可同时查看六个会话。启动时只打开一个窗口。新增窗口优先使用空闲显示器，也可以拖到其他屏幕或按 **Alt+Tab** 切换。每个窗口独立记住分栏数量、分隔线位置、会话和显示器。第二个窗口的配置文件为 `last-session-2.txt`、`layout-2.txt` 和 `monitor-2.txt`。再次打开时按最小的空闲编号恢复对应配置，显示器未连接则改用可用屏幕。最多可同时打开八个 Columns 窗口。
+
+关闭一个外框只会分离其中的 Codex 窗口，保留对话和其他外框。命名工作区仍由各窗口共享。每个分栏需要一个独立的 Codex 窗口，会增加内存用量。请等分栏连接完成后再切换账号。
 
 ### 会话菜单和任务栏按钮
 
@@ -182,11 +194,11 @@ Close Columns before clearing files. You can remove a leftover `names.txt` from 
 
 启动、重新登录或窗口重新接入后，Columns 会等待聊天界面就绪，自动读取侧栏中已展开分组的会话标题，所有栏共用这份列表。必要时会短暂打开一栏的侧栏，读取后再收起。自动重试次数有限。如果仍有缺项，请展开对应分组，点击「从侧栏刷新」。刷新列表不会切换会话。
 
-已接入的窗口共用 Columns 的任务栏按钮。如果某一栏重新出现独立的 Codex 按钮，Columns 会在该栏仍由它管理时移除重复按钮。独立窗口和系统托盘图标不受影响。
+每个 Columns 窗口中的分栏共用该窗口的任务栏按钮。如果某一栏重新出现独立的 Codex 按钮，Columns 会在该栏仍由它管理时移除重复按钮。独立窗口和系统托盘图标不受影响。
 
 ### 点击通知时在哪一栏打开
 
-通过 **Protect.cmd** 或 **Matrix** 启动 Codex 后，点击可识别的本机会话通知，Columns 会优先聚焦原栏，不重新加载已打开的会话。原栏若被收起，会自动展开。如果会话尚未打开，从左到右选择第一个可见的空白新对话。没有空白栏时，改在当前可见的最右栏打开。有草稿或附件的新对话不算空白，但最右栏仍是最后的选择。
+通过 **Protect.cmd** 或 **Matrix** 启动 Codex。点击本机会话通知时，已打开的会话留在原窗口原栏，收起的栏会自动展开。未打开时，先找收到通知的窗口中的可见空栏，再找其他窗口的可见空栏。没有空栏时，只考虑收到通知的窗口中最右侧的可见栏。保留未发送的草稿和附件。没有安全位置时可从侧栏手动打开。
 
 此功能使用已验证的本机回环连接及本地 Node.js 辅助进程。只处理桌面应用标记的本机会话通知跳转。窗口内判断是否有草稿，辅助进程只在内存中使用会话标识，不保存通知正文或消息内容。侧栏和菜单的手动切换保持原样。普通未启用保护的启动方式、不支持的链接或无法确认归属的窗口沿用官方行为。测试使用模拟通知事件。
 
@@ -225,4 +237,4 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Start.ps1 -Check
 
 运行文件保存在 `%LOCALAPPDATA%\CodexColumnsPublic`。同一 Windows 用户下的不同 Codex 账号仍共用最近会话和命名工作区。Base64 编码的标题可被读取。Columns 不保存消息正文、草稿内容或登录凭据。
 
-清理前请关闭 Columns。旧版遗留的 `names.txt` 可自行移除。删除 `last-session.txt` 可清除自动恢复记录，删除 `workspaces.txt` 会清除全部命名工作区。卸载时关闭外框，再删除解压目录和运行目录。本工具为独立项目，桌面应用更新可能影响窗口或侧栏识别。
+清理前请关闭 Columns。旧版遗留的 `names.txt` 可自行移除。删除 `last-session.txt` 及带编号的 `last-session-*.txt` 可清除自动恢复记录，删除 `workspaces.txt` 会清除全部命名工作区。卸载时关闭外框，再删除解压目录和运行目录。本工具为独立项目，桌面应用更新可能影响窗口或侧栏识别。

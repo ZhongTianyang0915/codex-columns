@@ -32,7 +32,11 @@ public static class ColumnLaunchWindows {
             int pid;
             if(GetWindowThreadProcessId(w,out pid)==0||Array.IndexOf(pids,pid)<0)continue;
             var parent=GetWindow(w,4);
-            if(frame!=IntPtr.Zero&&parent==frame)return 2;
+            if(frame!=IntPtr.Zero&&parent!=IntPtr.Zero){
+                int ownerId,frameId;
+                if(parent==frame || (GetWindowThreadProcessId(parent,out ownerId)!=0 &&
+                    GetWindowThreadProcessId(frame,out frameId)!=0 && ownerId==frameId))return 2;
+            }
             if(parent==IntPtr.Zero&&IsWindowVisible(w)&&state==0){state=1;desktopId=pid;}
         }
         return state;
