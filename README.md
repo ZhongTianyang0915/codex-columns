@@ -58,7 +58,7 @@ Columns infers status from the desktop controls. Their labels can vary by app ve
 ## Start in one click
 
 1. Use Windows 11 x64 with the Microsoft Store Codex desktop app, Windows PowerShell 5.1 and the .NET Framework x64 compiler. No administrator privileges or separate .NET SDK are required.
-2. Download **codex-columns-v5.0.0.zip** from the release assets and extract the entire folder. Open **CodexColumns.exe**. The first launch builds the window manager locally. To upgrade, close the previous Columns frame first. You can keep Codex open.
+2. Download **codex-columns-v5.0.1.zip** from the release assets and extract the entire folder. Open **CodexColumns.exe**. The first launch builds the window manager locally. To upgrade, close the previous Columns frame first. You can keep Codex open.
 3. Sign in if prompted and open the Codex chat view. The launcher starts Codex if needed, reuses open windows and brings an existing Columns frame forward. Keep Columns open while the remaining panes load.
 4. Expand the groups you use in the native Codex sidebar. Pick a title above a pane or choose **＋ New chat**. Choose **Refresh from sidebar** at the bottom of the menu after renaming or removing a chat.
 
@@ -79,6 +79,8 @@ After startup, sign-in or a window reconnect, Columns waits for the chat view an
 Each Columns window groups its own panes under its taskbar button. If Codex gives a pane its own button again, Columns removes the duplicate while it owns that pane. Standalone windows and the notification area icon are unaffected.
 
 ## Where notification clicks open
+
+Columns checks for an existing conversation before navigating. When a pane is loading, it waits briefly for its identity. A repeated notification during a pending navigation will not open another copy. If the destination cannot be verified, the intercepted navigation is dropped. Open the conversation from the sidebar if needed.
 
 Start Codex through **Protect.cmd** or **Matrix** for notification routing. An open conversation stays in its original window and pane, even if that pane is collapsed. Otherwise, Columns checks the window that received the notification for a visible empty pane, then checks other windows. When no pane is empty, it checks the rightmost visible pane in the receiving window. Drafts and attachments are protected. If there is no safe destination, open the conversation from the sidebar.
 
@@ -176,7 +178,7 @@ Close Columns before clearing files. You can remove a leftover `names.txt` from 
 ### 一键启动
 
 1. 需要 Windows 11 x64、微软商店版 Codex、Windows PowerShell 5.1 和 .NET Framework 64 位 C# 编译器。无需管理员权限或另装 .NET SDK。
-2. 在发行版附件中下载 **codex-columns-v5.0.0.zip**，完整解压并双击 **CodexColumns.exe**。首次启动会在本机编译分栏程序。升级前先关闭旧版 Columns 外框，可保留 Codex 窗口。
+2. 在发行版附件中下载 **codex-columns-v5.0.1.zip**，完整解压并双击 **CodexColumns.exe**。首次启动会在本机编译分栏程序。升级前先关闭旧版 Columns 外框，可保留 Codex 窗口。
 3. 按提示登录并进入 Codex 聊天界面。启动器会按需打开 Codex、复用已有窗口或将现有分栏置于前台。请等待其余栏位加载。
 4. 在 Codex 侧栏展开常用分组。点击每栏顶部的菜单选择标题或「＋ 新聊天」。会话改名或删除后，可点击菜单底部的「从侧栏刷新」。
 
@@ -197,6 +199,8 @@ Close Columns before clearing files. You can remove a leftover `names.txt` from 
 每个 Columns 窗口中的分栏共用该窗口的任务栏按钮。如果某一栏重新出现独立的 Codex 按钮，Columns 会在该栏仍由它管理时移除重复按钮。独立窗口和系统托盘图标不受影响。
 
 ### 点击通知时在哪一栏打开
+
+跳转前先检查会话是否已打开。分栏载入时会短暂等待会话标识。同一会话还在打开时，重复通知不会再开一份。若无法确认目标，工具会取消已拦截的跳转，必要时可从侧栏手动打开。
 
 通过 **Protect.cmd** 或 **Matrix** 启动 Codex。点击本机会话通知时，已打开的会话留在原窗口原栏，收起的栏会自动展开。未打开时，先找收到通知的窗口中的可见空栏，再找其他窗口的可见空栏。没有空栏时，只考虑收到通知的窗口中最右侧的可见栏。保留未发送的草稿和附件。没有安全位置时可从侧栏手动打开。
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {choose, locate, isNotice, Controller, install, parseFrame} from './notification-router.mjs';
+import {choose, locate, isNotice, Controller, install, installRelay, parseFrame} from './notification-router.mjs';
 const id='9fc4210c-c72c-4766-85f2-f7626d20d02b';
 const alt='dba88abf-ff57-447e-9dcb-016b0c0c03ab';
 const notice={type:'navigate-to-route',path:'/local/'+id,notificationThread:{conversationId:id,hostId:'local'}};
@@ -90,7 +90,7 @@ console.log('PASS notification filtering, identity, blank, priority, hidden, bus
 
 import vm from 'node:vm';
 class DemoEvent {
-    constructor(type,options){Object.assign(this,{type,isTrusted:false},options)}
+    constructor(type,options){Object.assign(this,{type,isTrusted:false,preventDefault(){if(this.cancelable)this.defaultPrevented=true}},options)}
 }
 const focus=[];
 const router=new Controller((slot,hwnd,generation)=>focus.push([slot,hwnd,generation]));
@@ -111,12 +111,21 @@ function mount(index){
             return null;
         }
     };
+    const sinks=new Set();
     const native=event=>{
+        if(event.type==='bridge'){
+            event.source=event.target=win;
+            for(const handle of sinks)handle(event);
+            return !event.defaultPrevented;
+        }
         mock.actions.push(event.data);
         if(event.data?.notificationThread)mock.id=event.data.notificationThread.conversationId;
         return true;
     };
-    const win={dispatchEvent:native};
+    const win={dispatchEvent:native,
+        addEventListener(type,fn,capture){assert.equal(type,'bridge');assert.ok(capture);sinks.add(fn)},
+        removeEventListener(type,fn){if(type==='bridge')sinks.delete(fn)}
+    };
     const schedule=(callback,delay)=>{
         if(delay===3500)mock.expirePending=callback;
         return setTimeout(callback,delay);
@@ -133,9 +142,17 @@ function mount(index){
     const attach=lease=>vm.runInContext('('+install.toString()+')("bridge",'+JSON.stringify(lease)+','+
         isNotice.toString()+')',context);
     attach(alt);
+    // A separate global object shares the DOM event destination but has
+    // its own dispatchEvent reference, like the desktop preload.
+    const isolated={dispatchEvent:native};
+    const sandbox=vm.createContext({window:isolated,MessageEvent:DemoEvent,location:{origin:'app://-'},setTimeout,clearTimeout});
+    vm.runInContext('('+installRelay.toString()+')("bridge",'+isNotice.toString()+')',sandbox);
+    const relay=isolated[Symbol.for('codex-columns.notification-relay.v1')];
     router.clients.set(peer.id,peer);
     router.mapping.set(all[index].hwnd,peer.id);
-    return Object.assign(mock,{win,native,attach,fire:(data,source=win)=>win.dispatchEvent(new DemoEvent('message',{source,origin:'app://-',data}))});
+    return Object.assign(mock,{win,native,attach,
+        relay,external:data=>isolated.dispatchEvent(new DemoEvent('message',{source:isolated,origin:'app://-',data})),
+        fire:(data,source=win)=>win.dispatchEvent(new DemoEvent('message',{source,origin:'app://-',data}))});
 }
 router.update(frame);
 for(let i=0;i<3;i++)screens.push(mount(i));
@@ -143,7 +160,7 @@ function arrange(...states){
     router.reserved.clear();focus.length=0;
     router.update({generation:2,panes:all.slice(0,states.length).map((p,i)=>({...p,blank:!states[i]}))});
     all.slice(0,screens.length).forEach((p,i)=>router.mapping.set(p.hwnd,i+1));
-    screens.forEach((s,i)=>{s.id=states[i];s.draft='';s.attached=false;s.actions=[];s.evaluate=null;s.win[api].renew()});
+    screens.forEach((s,i)=>{s.id=states[i];s.draft='';s.attached=false;s.actions=[];s.evaluate=null;s.win[api].renew();s.relay.renew()});
 }
 async function expect(states,slot,actions){
     await router.queue;
@@ -171,7 +188,84 @@ try{
     arrange(alt,null,alt);screens[0].fire(notice);router.update(null);
     await router.queue;
     assert.equal(screens[0].actions.length,0);assert.deepEqual(focus,[]);
+    // A preload can dispatch in its own world, bypassing the page override.
+    for(let n=0;n<2;n++){
+        arrange(alt,alt,id);
+        screens[1].external(notice);
+        await expect([alt,alt,id],2,0);
+    }
+    arrange(alt,alt,id);
+    screens[1].external({type:'navigate-to-route',path:'/local/'+id});
+    assert.equal(screens[1].actions.length,1);
+    assert.deepEqual(focus,[]);
+
+    arrange(alt,alt,id);
+    const saved=router.mapping.get(all[2].hwnd);
+    router.mapping.delete(all[2].hwnd);
+    screens[1].fire(notice);
+    await router.queue;
+    assert.deepEqual(screens.map(p=>p.id),[alt,alt,id]);
+    assert.equal(screens[1].actions.length,0);
+    router.mapping.set(all[2].hwnd,saved);
+
+    arrange(alt,alt,id);
+    let failedOnce=false;
+    screens[2].evaluate=(expr,run)=>{
+        if(!failedOnce && expr.endsWith('?.snapshot()')){failedOnce=true;throw Error('renderer waking')}
+        return run();
+    };
+    screens[1].fire(notice);
+    await expect([alt,alt,id],2,0);
+
+    arrange(alt,alt,id);
+    screens[2].evaluate=(expr,run)=>expr.endsWith('?.snapshot()') ? {...run(),id:null,empty:false}:run();
+    screens[1].fire(notice);
+    await router.queue;
+    assert.deepEqual(screens.map(p=>p.id),[alt,alt,id]);
+    assert.ok(screens.every(p=>!p.actions.length));
+
+    arrange(alt,null,id);
+    let delayed=true;
+    screens[2].evaluate=(expr,run)=>{
+        if(delayed&&expr.endsWith('.snapshot()')){delayed=false;return {...run(),id:null,empty:false}}
+        return run();
+    };
+    screens[0].fire(notice);
+    await expect([alt,null,id],2,0);
+
+    arrange(alt,null,null);
+    screens[1].evaluate=(expr,run)=>{
+        const v=run();
+        if(expr.includes('.deliver('))screens[1].id=null;
+        return v;
+    };
+    screens[0].fire(notice);
+    screens[2].fire(notice);
+    await router.queue;
+    assert.equal(screens.reduce((s,p)=>s+p.actions.length,0),1,'one delivery while the first renderer is still loading');
+    assert.equal(screens[1].actions.length,1);
+    assert.equal(screens[2].actions.length,0);
+    assert.ok(focus.every(([slot])=>slot===1));
+
+
+    arrange(alt,null,id);
+    let skeleton=true;
+    screens[2].evaluate=(expr,run)=>{
+        if(skeleton && expr.endsWith('?.snapshot()')){
+            skeleton=false;
+            return {...run(),id:null,empty:true,unresolved:false};
+        }
+        return run();
+    };
+    screens[1].fire(notice);
+    await expect([alt,null,id],2,0);
     for(let i=3;i<6;i++)screens.push(mount(i));
+    arrange(alt,null,alt,alt,alt,null);
+    router.update({generation:2,panes:router.frame.panes.map(p=>p.slot===5?{...p,shown:false,rightmost:false}:p)});
+    for(let i=0;i<5;i++)router.mapping.set(all[i].hwnd,i+1);
+    router.mapping.delete(all[5].hwnd);
+    screens[0].fire(notice);
+    await expect([alt,id,alt,alt,alt,null],1,1);
     arrange(alt,null,alt,alt,null,alt);screens[3].fire(notice);
     await expect([alt,null,alt,alt,id,alt],4,1);
     arrange(alt,alt,alt,alt,null,alt);screens[0].fire(notice);
@@ -235,7 +329,7 @@ try{
     screens[0].win[api].dispose();screens[0].attach(alt);
     screens[0].id=alt;screens[0].fire(notice);
     await expect([alt,id,alt,alt,alt,alt],1,1);
-    async function fallback(change,expected,oldHost=false){
+    async function declined(oldHost=false){
         arrange(...Array(oldHost?3:6).fill(alt));
         if(oldHost){
             router.update(parseFrame(JSON.stringify(legacy)));
@@ -243,25 +337,30 @@ try{
         }
         screens[2].evaluate=(expr,run)=>{
             if(!expr.includes('.deliver('))return run();
-            setTimeout(change,10);
+
             return false;
         };
         screens[0].fire(notice);
         await router.queue;
-        assert.equal(screens[0].id,expected);
-        assert.equal(screens[0].actions.length,expected===id?1:0);
+        assert.equal(screens[0].id,alt);
+        assert.equal(screens[0].actions.length,0);
         assert.equal(screens[2].actions.length,0);
         assert.deepEqual(focus,[]);
     }
-    await fallback(()=>router.update(router.frame),id);
-    await fallback(()=>{screens[0].draft='Typed during routing';router.update(router.frame)},alt);
-    await fallback(()=>{screens[0].attached=true;router.update(router.frame)},alt);
-    await fallback(()=>{screens[2].attached=true;router.update(router.frame)},alt);
-    await fallback(()=>router.update({generation:3,panes:router.frame.panes}),alt);
-    const oldFrame=generation=>parseFrame(JSON.stringify({...legacy,generation}));
-    await fallback(()=>router.update(oldFrame(2)),id,true);
-    await fallback(()=>{screens[0].draft='Old host draft';router.update(oldFrame(2))},alt,true);
-    await fallback(()=>router.update(oldFrame(3)),alt,true);
+    await declined();
+    await declined(true);
+    // A temporarily unavailable destination must not be replayed at the source.
+    arrange(alt,alt,id,alt,alt,alt);
+    let ready=false;
+    screens[2].evaluate=(expr,run)=>{
+        if(expr.endsWith('?.snapshot()')&&!ready){
+            ready=true;return {...run(),id:null,empty:false,canOverwrite:true};
+        }
+        if(expr.includes('.deliver('))return false;
+        return run();
+    };
+    screens[1].fire(notice);
+    await expect([alt,alt,id,alt,alt,alt],2,0);
     arrange(alt,alt,alt,alt,alt,alt);
     screens[2].evaluate=(expr,run)=>{
         const answer=run();
@@ -277,7 +376,11 @@ try{
     await router.queue;
     assert.equal(screens[0].actions.length,0);
     assert.equal(screens[1].actions.length,0);assert.deepEqual(focus,[]);
+    arrange(alt,alt,id,alt,alt,alt);
+    screens[1].win[api].dispose();screens[1].external(notice);
+    assert.equal(screens[1].actions.length,1,'relay defers to native after main hook is removed');
+    console.log('PASS two repeat clicks from a separate preload, transient IDs, no replay or duplicate delivery');
     console.log('PASS simulated desktop notification delivery, multiple windows, draft protection, ordinary links and stale origins');
 } finally {
-    for(const p of screens){p.win[api].dispose();assert.equal(p.win.dispatchEvent,p.native)}
+    for(const p of screens){p.win[api]?.dispose();p.relay.dispose();assert.equal(p.win.dispatchEvent,p.native)}
 }

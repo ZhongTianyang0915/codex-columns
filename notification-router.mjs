@@ -130,6 +130,43 @@ export function locate(panes,pages,previous) {
     return result;
 }
 
+// Preload dispatches can run in a separate JavaScript world. Forward only
+// a validated local notification ID to the paired main-world handler.
+// A synchronous acknowledgement prevents both worlds from navigating.
+export function installRelay(binding,accept) {
+    const key=Symbol.for('codex-columns.notification-relay.v1');
+    const old=window[key];
+    if(old?.binding===binding && old.renew())return true;
+    old?.dispose();
+    const original=window.dispatchEvent;
+    const descriptor=Object.getOwnPropertyDescriptor(window,'dispatchEvent');
+    let expiry,expires=0;
+    function dispatch(event){
+        if(this===window && event instanceof MessageEvent && event.type==='message' &&
+           !event.isTrusted && event.source===window && event.origin===location.origin &&
+           Date.now()<=expires && accept(event.data)){
+            const ask=new MessageEvent(binding,{source:window,origin:location.origin,cancelable:true,
+                data:event.data.notificationThread.conversationId});
+            if(!Reflect.apply(original,window,[ask]))return true;
+        }
+        return Reflect.apply(original,this,arguments);
+    }
+    const api={binding,renew(){
+        if(window.dispatchEvent!==dispatch)return false;
+        expires=Date.now()+6500;clearTimeout(expiry);expiry=setTimeout(api.dispose,6900);return true;
+    },dispose(){
+        expires=0;clearTimeout(expiry);
+        if(window.dispatchEvent===dispatch){
+            if(descriptor)Object.defineProperty(window,'dispatchEvent',descriptor);
+            else delete window.dispatchEvent;
+        }
+        if(window[key]===api)delete window[key];
+    }};
+    Object.defineProperty(window,'dispatchEvent',{configurable:true,writable:true,value:dispatch});
+    window[key]=api;return api.renew();
+}
+
+
 // This function is serialized into each verified, attached main view.
 export function install(binding,lease,accept) {
     const key=Symbol.for('codex-columns.notification.v1');
@@ -137,35 +174,46 @@ export function install(binding,lease,accept) {
     if(old?.binding===binding){old.renew();return true}
     old?.dispose();
     const pending=new Map();
-    // Chromium processes listeners on Window.dispatchEvent in registration
-    // order even for capture listeners. Intercept this one synthetic event
-    // before dispatch so the original pane never opens the chat in parallel.
+    const counters={direct:0,captured:0,delivered:0};
     const descriptor=Object.getOwnPropertyDescriptor(window,'dispatchEvent');
     const original=window.dispatchEvent;
     let serial=0,expires=0,lastId=null,lastSeen=0,expiry;
     function native(data){
         const ev=new MessageEvent('message',{data,origin:location.origin,source:window});
+        counters.delivered++;
         Reflect.apply(original,window,[ev]);
     }
-    function end(seq,fallback){
+    function end(seq){
         const hit=pending.get(seq);
         if(!hit)return false;
         clearTimeout(hit.timer);pending.delete(seq);
-        if(fallback && Date.now()<=expires && snapshot().canOverwrite)native(hit.data);
         return true;
     }
-    function dispatch(e){
-        if(this!==window||!(e instanceof MessageEvent)||e.type!=='message'||Date.now()>expires||
-           e.source!==window||e.origin!==location.origin||e.isTrusted||!accept(e.data)||
-           typeof window[binding]!=='function')return Reflect.apply(original,this,arguments);
+    function supported(e){
+        return e instanceof MessageEvent && e.type==='message' && !e.isTrusted &&
+            e.source===window && e.origin===location.origin && Date.now()<=expires &&
+            typeof window[binding]==='function' && accept(e.data);
+    }
+    function route(e){
         const seq=++serial,data=e.data;
-        // Only the controller can authorize fallback from a current host frame.
-        const timer=setTimeout(()=>end(seq,false),3500);
+        const timer=setTimeout(()=>end(seq),3500);
         pending.set(seq,{timer,data});
-        try{
-            window[binding](JSON.stringify({seq,lease,id:data.notificationThread.conversationId}));
-            return true;
-        } catch {end(seq,false);return true}
+        try{window[binding](JSON.stringify({seq,lease,id:data.notificationThread.conversationId}))}
+        catch{end(seq)}
+    }
+    function dispatch(e){
+        if(this!==window || !supported(e))return Reflect.apply(original,this,arguments);
+        counters.direct++;route(e);
+        return true;
+    }
+    function fromPreload(e){
+        if(e.target!==window || e.source!==window || e.origin!==location.origin ||
+           e.isTrusted || !e.cancelable || Date.now()>expires || typeof e.data!=='string' ||
+           typeof window[binding]!=='function')return;
+        const data={type:'navigate-to-route',path:'/local/'+e.data,
+            notificationThread:{conversationId:e.data,hostId:'local'}};
+        if(!accept(data))return;
+        e.preventDefault();counters.captured++;route({data});
     }
     function snapshot(){
         const page=document.querySelector('[data-app-shell-active-page="true"]')||document;
@@ -174,7 +222,18 @@ export function install(binding,lease,accept) {
             host?.querySelector('[data-above-composer-conversation-id]')?.dataset.aboveComposerConversationId ||
             host?.querySelector('[data-chatgpt-selection-conversation-id]')?.dataset.chatgptSelectionConversationId ||
             page.querySelector('[data-above-composer-conversation-id]')?.dataset.aboveComposerConversationId;
-        let actual=/^[\da-f-]{36}$/i.test(id||'')?id:null;
+        const localId=value=>{
+            const raw=String(value||'').replace(/^local:/,'');
+            return /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(raw)?raw:null;
+        };
+        let actual=localId(id);
+        // During layout changes the active composer may be absent. Only trust
+        // one selected local sidebar row, never a hidden historical composer.
+        const home=!!page.querySelector('[data-home-feed-composer]');
+        if(!actual && host && !home){
+            const selected=document.querySelectorAll?.('[data-app-action-sidebar-thread-selected="true"][data-app-action-sidebar-thread-host-id="local"]');
+            if(selected?.length===1)actual=localId(selected[0].dataset.appActionSidebarThreadId);
+        }
         if(actual){lastId=actual;lastSeen=Date.now()}
         else if(host?.closest('[inert]') && Date.now()-lastSeen<30000)actual=lastId;
         const editor=page.querySelector('[data-codex-composer][contenteditable="true"]');
@@ -189,9 +248,11 @@ export function install(binding,lease,accept) {
                 '[data-visible-attachments]:not([data-visible-attachments="0"]):not([data-visible-attachments="false"]),'+
                 'input[type="file"][data-uploading]');
         const empty=canOverwrite && !actual && !id && !page.querySelector('[data-turn-key]');
-        return {id:actual,empty,canOverwrite,lease};
+        const unresolved=!actual && !home && (!!id || !!page.querySelector('[data-turn-key]') ||
+            !!host?.closest('[inert]') || !editor);
+        return {id:actual,empty,canOverwrite,home,unresolved,lease};
     }
-    const api={binding,lease,snapshot,end,
+    const api={binding,lease,snapshot,end,counters,version:2,
         renew(){
             expires=Date.now()+6500;
             clearTimeout(expiry);expiry=setTimeout(()=>api.dispose(),6900);
@@ -212,10 +273,12 @@ export function install(binding,lease,accept) {
                 if(descriptor)Object.defineProperty(window,'dispatchEvent',descriptor);
                 else delete window.dispatchEvent;
             }
-            for(const seq of [...pending.keys()])end(seq,false);
+            window.removeEventListener(binding,fromPreload,true);
+            for(const seq of [...pending.keys()])end(seq);
             if(window[key]===api)delete window[key];
         }};
     Object.defineProperty(window,'dispatchEvent',{configurable:true,writable:true,value:dispatch});
+    window.addEventListener(binding,fromPreload,true);
     window[key]=api;api.renew();
     return true;
 }
@@ -283,7 +346,6 @@ export class Controller {
         const revision=this.revision;
         const first=this.frame?.panes.find(p=>this.mapping.get(p.hwnd)===origin.id);
         const started=tick();
-        const inWindow=p=>Math.floor(p.slot/3)===Math.floor(first.slot/3);
         const current=(pane,page)=>this.frame?.panes.find(p=>p.slot===pane.slot && p.hwnd===pane.hwnd &&
             this.mapping.get(p.hwnd)===page.id && this.clients.get(page.id)===page);
         const valid=()=>this.recent() && revision===this.revision && current(first,origin);
@@ -299,35 +361,50 @@ export class Controller {
         };
         const readRows=excluded=>Promise.all(this.frame.panes.map(async pane=>{
             const state=pane.slot===excluded ? null : await snapshot(pane);
-            if(!state)return {...pane,busy:true};
+            if(!state)return {...pane,busy:true,unresolved:pane.slot!==excluded && (pane.shown || pane.busy || !pane.blank)};
             const {page,view}=state;
             const held=this.reserved.get(page.id);
             const reserved=held && tick()<held.until && held.id!==view.id;
             if(!reserved)this.reserved.delete(page.id);
-            return {...pane,page,lease:view.lease,id:reserved?held.id:view.id,observed:view.id,
+            return {...pane,page,lease:view.lease,id:reserved?held.id:view.id,observed:view.id,reserved,
+                unresolved:!reserved && (view.unresolved || (!view.id && !pane.blank && !view.home)),
                 empty:!reserved && view.empty===true,canOverwrite:!reserved && view.canOverwrite===true};
         }));
         this.queue=this.queue.then(async()=>{
-            let fallback=false;
             try{
                 if(!first || !valid() || tick()-started>1500)return;
                 const ticket=this.frame.generation;
                 let target,live,excluded=-1;
                 for(let attempt=0;attempt<2;attempt++){
                     if(!valid() || tick()-started>2000)return;
-                    const rows=await readRows(excluded);
-                    const source=rows.find(p=>p.slot===first.slot);
-                    fallback=attempt===0 && source.lease===lease && source.canOverwrite && !source.busy &&
-                        rows.some(p=>inWindow(p)&&p.rightmost&&p.canOverwrite&&!p.busy);
+                    let rows=await readRows(excluded);
+                    // An unresolved pane could already own this conversation.
+                    // Wait briefly for data, then decline instead of duplicating it.
+                    for(const pause of [65,160,310]){
+                        if(rows.some(p=>p.id===id) || !rows.some(p=>p.unresolved))break;
+                        if(!valid() || tick()-started>1400)return;
+                        await wait(pause);
+                        if(!valid())return;
+                        rows=await readRows(excluded);
+                    }
                     target=choose(rows,id,first.slot);
                     if(!target?.page || target.busy && target.id!==id || tick()-started>2000)return;
-                    if(target.id===id)fallback=false;
+                    if(target.id!==id && rows.some(p=>p.unresolved))return;
                     if(!await evaluate(origin,lease,'valid('+seq+','+serialize(id)+')'))return;
                     if(!valid() || tick()-started>2200)return;
                     live=current(target,target.page);
                     if(!live || live.shown!==target.shown || live.busy && target.id!==id)return;
                     if(target.id!==id)break;
-                    const observed=await evaluate(target.page,target.lease,'snapshot()');
+                    // A duplicate click can arrive while a previous navigation
+                    // has been accepted but has not mounted its composer yet.
+                    if(target.reserved && target.id===id)return;
+                    let observed=await evaluate(target.page,target.lease,'snapshot()');
+                    if(observed && !observed.id && !observed.home && valid()){
+                        await wait(100);
+                        if(!valid())return;
+                        observed=await evaluate(target.page,target.lease,'snapshot()');
+                        if(observed && !observed.id && !observed.home)return;
+                    }
                     if(!valid() || !current(target,target.page) || !observed || tick()-started>2200)return;
                     if(observed.id===id)break;
                     if(attempt===1)return;
@@ -339,15 +416,8 @@ export class Controller {
                     const empty=!!(target.empty&&target.blank);
                     if(empty ? !live.blank : !live.rightmost)return;
                     const args=[id,target.observed??null,empty];
-                    const canForward=fallback;
-                    fallback=false;
                     const accepted=await evaluate(target.page,target.lease,'deliver(...'+serialize(args)+')');
-                    if(accepted!==true){
-                        // After a lost CDP reply the target may already have
-                        // navigated. Replay only if it explicitly declined.
-                        fallback=accepted===false && canForward;
-                        return;
-                    }
+                    if(accepted!==true)return;
                     const hold={id,until:tick()+2300};
                     this.reserved.set(target.page.id,hold);
                     setTimeout(()=>{if(this.reserved.get(target.page.id)===hold)this.reserved.delete(target.page.id)},2400).unref?.();
@@ -356,21 +426,9 @@ export class Controller {
                 // Allow its activation to finish before focusing the chosen pane.
                 if(valid() && current(target,target.page))this.focus(target.slot,target.hwnd,ticket);
             }catch{}finally{
-                let forward=false;
-                if(first && fallback && valid() && tick()-started<2200){
-                    // Let the host publish again so a sign-out or account
-                    // change is observed before any native replay.
-                    const last=this.at,deadline=tick()+800;
-                    while(this.at===last && valid() && tick()<deadline)await wait(40);
-                    if(this.at!==last && valid() && tick()-started<2700){
-                        const right=this.frame.panes.find(p=>inWindow(p)&&p.rightmost);
-                        const state=right&&!right.busy ? await snapshot(right) : null;
-                        const source=valid(),live=state&&current(right,state.page);
-                        forward=state?.view.canOverwrite===true && !!source && !source.busy &&
-                            !!live?.rightmost && !live.busy && tick()-started<3200;
-                    }
-                }
-                try{await evaluate(origin,lease,'end('+seq+','+forward+')')}catch{}
+                // Never replay a failed delivery into the original middle/left
+                // pane. A declined or ambiguous operation must not switch it.
+                try{await evaluate(origin,lease,'end('+seq+')')}catch{}
             }
         }).catch(()=>{});
         return this.queue;
@@ -391,6 +449,9 @@ export class Peer {
     }
     receive(raw){
         let e;try{e=JSON.parse(raw)}catch{return}
+        if(this.worlds && e.method==='Runtime.executionContextCreated' && e.params?.context){
+            this.worlds.push(e.params.context);return;
+        }
         if(e.method==='Runtime.bindingCalled' && e.params?.name===this.binding && this.attached){
             if(typeof e.params.payload!=='string'||e.params.payload.length>200)return;
             let request;try{request=JSON.parse(e.params.payload)}catch{return}
@@ -416,21 +477,66 @@ export class Peer {
         const out=await this.send('Runtime.evaluate',{expression,returnByValue:true});
         return out?.result?.value;
     }
+    async preload(){
+        // Match both the Electron world name and the verified page's top frame.
+        // Never act on an arbitrary subframe, extension or document preview.
+        const frame=(await this.send('Page.getFrameTree',{}))?.frameTree?.frame;
+        if(!frame?.id || frame.parentId)return null;
+        this.worlds=[];
+        try{
+            await this.send('Runtime.enable',{});
+            const hits=this.worlds.filter(c=>c.auxData?.frameId===frame.id &&
+                c.auxData.type==='isolated' && c.name==='Electron Isolated Context' && c.uniqueId);
+            return hits.length===1 ? hits[0].uniqueId : null;
+        }finally{
+            this.worlds=null;
+            await this.send('Runtime.disable',{}).catch(()=>{});
+        }
+    }
+    async relayEval(expression){
+        const result=await this.send('Runtime.evaluate',{expression,
+            uniqueContextId:this.relay,returnByValue:true});
+        return result?.result?.value;
+    }
+    async refreshRelay(){
+        const symbol='window[Symbol.for("codex-columns.notification-relay.v1")]';
+        const binding=serialize(this.binding);
+        if(this.relay){
+            try{
+                if(await this.relayEval(symbol+'?.binding==='+binding+' && '+symbol+'.renew()'))return;
+            }catch{}
+            this.relay=null;
+        }
+        if(this.nextLookup>tick())return;
+        this.nextLookup=tick()+12000;
+        this.relay=await this.preload();
+        if(!this.relay)return;
+        const code='self===top && location.href.startsWith("app://-/index.html") && !!document.body && ('+
+            installRelay.toString()+')('+binding+','+isNotice.toString()+')';
+        if(await this.relayEval(code)!==true)this.relay=null;
+    }
+
     async renew(){
         try{
             if(!this.registered){
                 await this.send('Runtime.addBinding',{name:this.binding});
                 this.registered=true;
             }
-            if(this.attached && await this.evaluate(key+'?.binding==='+serialize(this.binding)+' && ('+key+'.renew(),true)'))return;
+            if(this.attached && await this.evaluate(key+'?.binding==='+serialize(this.binding)+' && ('+key+'.renew(),true)')){await this.refreshRelay();return;}
             const code='self===top && location.href.startsWith("app://-/index.html") && !!document.body && ('+
                 install.toString()+')('+serialize(this.binding)+','+serialize(randomUUID())+','+isNotice.toString()+')';
             this.attached=await this.evaluate(code)===true;
+            if(this.attached){this.nextLookup=0;await this.refreshRelay();}
         }catch{}
     }
     async disarm(){
         if(!this.attached)return;
         this.attached=false;
+        if(this.relay){
+            const obj='window[Symbol.for("codex-columns.notification-relay.v1")]';
+            try{await this.relayEval(obj+'?.binding==='+serialize(this.binding)+' && '+obj+'.dispose()')}catch{}
+            this.relay=null;
+        }
         try{await this.evaluate(key+'?.binding==='+serialize(this.binding)+' && '+key+'.dispose()')}catch{}
     }
     async stop(){
